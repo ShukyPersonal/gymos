@@ -77,16 +77,3 @@ describe('lastValuesForDay', () => {
     expect(td.lastValuesForDay(h, 'A').hammer_curls).toEqual({ weight: 16, reps: 10 });
   });
 });
-
-describe('historyForDay', () => {
-  const a = session(14, { day: 'A', sets: [set('assisted_pullups', 14, 10)] });
-  const b = session(17, { day: 'B', sets: [set('walking_lunges', 10, 14)] });
-
-  test("the day's own sessions once it has logged the exercise", () => {
-    expect(td.historyForDay([a, b], 'B', 'walking_lunges')).toEqual([b]);
-  });
-
-  test('all sessions until then', () => {
-    expect(td.historyForDay([a, b], 'B', 'assisted_pullups')).toEqual([a, b]);
-  });
-});

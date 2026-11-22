@@ -183,7 +183,19 @@ describe('training day is saved and synced', () => {
       { date: '2026-09-17T05:00:00.000Z', day: 'B', sets: [set] },
     ]);
     const { rows } = JSON.parse(global.fetch.mock.calls[0][1].body);
-    expect(rows.map(r => r.length)).toEqual([9, 9]);
+    expect(rows.map(r => r.length)).toEqual([10, 10]);
     expect(rows.map(r => r[8])).toEqual(['', 'B']);
+  });
+
+  test('syncToSheets sends the set rating as a tenth column, blank when not rated', async () => {
+    global.fetch.mockResolvedValueOnce({ ok: true });
+    const base = { exercise_id: 'walking_lunges', set_num: 1, weight: 10, reps: 14, target_reps: null, skipped: false };
+    await storage.syncToSheets([
+      { date: '2026-10-14T05:00:00.000Z', day: 'A', sets: [{ ...base, feel: 'easy' }, { ...base, set_num: 2, feel: 'hard' }, { ...base, set_num: 3 }] },
+    ]);
+    const { rows } = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(rows.map(r => r[9])).toEqual(['easy', 'hard', '']);
+    // No target any more, so "Hit Target" is blank rather than a misleading Yes/No.
+    expect(rows.map(r => r[6])).toEqual(['', '', '']);
   });
 });

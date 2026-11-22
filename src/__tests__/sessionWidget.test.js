@@ -62,15 +62,26 @@ describe('showRestWidget / showGoWidget — foreground service', () => {
     expect(n.android.actions.map(a => a.pressAction.id)).toEqual([widget.ACTION_SKIP_REST]);
   });
 
-  test('go widget runs as foreground service with log-same + open-edit actions', async () => {
+  test('go widget runs as foreground service with one log button per rating', async () => {
     await widget.showGoWidget({
       exerciseName: 'Bench', setNum: 2, totalSets: 3, lastWeight: 28, lastReps: 8,
     });
     const n = notifeeMod.__displayed[0];
     expect(n.android.asForegroundService).toBe(true);
     expect(n.android.actions.map(a => a.pressAction.id)).toEqual([
-      widget.ACTION_LOG_SAME, widget.ACTION_OPEN_EDIT,
+      widget.ACTION_LOG_EASY, widget.ACTION_LOG_OK, widget.ACTION_LOG_HARD,
     ]);
+    expect(n.android.actions.map(a => a.title)).toEqual(['🟢 Log', '🟡 Log', '🔴 Log']);
+  });
+
+  test('each log button maps to its rating', () => {
+    expect(widget.FEEL_BY_ACTION[widget.ACTION_LOG_EASY]).toBe('easy');
+    expect(widget.FEEL_BY_ACTION[widget.ACTION_LOG_OK]).toBe('ok');
+    expect(widget.FEEL_BY_ACTION[widget.ACTION_LOG_HARD]).toBe('hard');
+  });
+
+  test('old ids stay accepted so an older notification still works after an OTA', () => {
+    expect(widget.WIDGET_ACTION_IDS).toEqual(expect.arrayContaining([widget.ACTION_LOG_SAME, widget.ACTION_OPEN_EDIT]));
   });
 
   test('re-display uses the same notification id (updates in place)', async () => {
@@ -86,12 +97,11 @@ describe('quick actions act without opening the app', () => {
   // flipped the widget to Rest while ResumedActivity stayed on the
   // launcher — the app never surfaced. Re-adding launchActivity to these
   // two buttons would drag the user into the app mid-workout.
-  test('“Log same” omits launchActivity', async () => {
+  test('the rating log buttons omit launchActivity', async () => {
     await widget.showGoWidget({ exerciseName: 'Bench', setNum: 1, totalSets: 3 });
-    const a = notifeeMod.__displayed[0].android.actions.find(
-      x => x.pressAction.id === widget.ACTION_LOG_SAME
-    );
-    expect(a.pressAction.launchActivity).toBeUndefined();
+    for (const a of notifeeMod.__displayed[0].android.actions) {
+      expect(a.pressAction.launchActivity).toBeUndefined();
+    }
   });
 
   test('“Skip rest” omits launchActivity', async () => {
@@ -100,14 +110,6 @@ describe('quick actions act without opening the app', () => {
       x => x.pressAction.id === widget.ACTION_SKIP_REST
     );
     expect(a.pressAction.launchActivity).toBeUndefined();
-  });
-
-  test('“Open to edit” keeps launchActivity — opening the app is its purpose', async () => {
-    await widget.showGoWidget({ exerciseName: 'Bench', setNum: 1, totalSets: 3 });
-    const a = notifeeMod.__displayed[0].android.actions.find(
-      x => x.pressAction.id === widget.ACTION_OPEN_EDIT
-    );
-    expect(a.pressAction.launchActivity).toBe('default');
   });
 
   test('tapping the notification body still opens the app', async () => {
@@ -230,33 +232,31 @@ describe('rest countdown (live chronometer)', () => {
 });
 
 describe('final set opens the app', () => {
-  test('non-final "Log same" stays in the drawer', async () => {
+  test('non-final log buttons stay in the drawer', async () => {
     await widget.showGoWidget({ exerciseName: 'Bench', setNum: 1, totalSets: 3, isFinalSet: false });
-    const a = notifeeMod.__displayed[0].android.actions.find(x => x.pressAction.id === widget.ACTION_LOG_SAME);
-    expect(a.pressAction.launchActivity).toBeUndefined();
-    expect(a.title).toBe('Log same ✓');
+    for (const a of notifeeMod.__displayed[0].android.actions) {
+      expect(a.pressAction.launchActivity).toBeUndefined();
+    }
   });
 
-  test('final set launches the app so Summary is reachable', async () => {
+  test('final set: every rating button launches the app so Summary is reachable', async () => {
     await widget.showGoWidget({ exerciseName: 'Lunges', setNum: 3, totalSets: 3, isFinalSet: true });
-    const a = notifeeMod.__displayed[0].android.actions.find(x => x.pressAction.id === widget.ACTION_LOG_SAME);
-    expect(a.pressAction.launchActivity).toBe('default');
-    expect(a.title).toBe('Log & finish ✓');
+    const actions = notifeeMod.__displayed[0].android.actions;
+    expect(actions.map(a => a.title)).toEqual(['🟢 Finish', '🟡 Finish', '🔴 Finish']);
+    for (const a of actions) expect(a.pressAction.launchActivity).toBe('default');
   });
 
   test('defaults to non-final when the flag is omitted', async () => {
     await widget.showGoWidget({ exerciseName: 'Bench', setNum: 1, totalSets: 3 });
-    const a = notifeeMod.__displayed[0].android.actions.find(x => x.pressAction.id === widget.ACTION_LOG_SAME);
+    const a = notifeeMod.__displayed[0].android.actions.find(x => x.pressAction.id === widget.ACTION_LOG_OK);
     expect(a.pressAction.launchActivity).toBeUndefined();
   });
 
-  test('"Open to edit" always launches, final or not', async () => {
-    for (const f of [true, false]) {
-      notifeeMod.__displayed.length = 0;
-      await widget.showGoWidget({ exerciseName: 'X', setNum: 1, totalSets: 3, isFinalSet: f });
-      const a = notifeeMod.__displayed[0].android.actions.find(x => x.pressAction.id === widget.ACTION_OPEN_EDIT);
-      expect(a.pressAction.launchActivity).toBe('default');
-    }
+  test('opens the waiting exercises screen without labeling the set Finish', async () => {
+    await widget.showGoWidget({ exerciseName: 'Bench', setNum: 3, totalSets: 3, openWorkout: true });
+    const actions = notifeeMod.__displayed[0].android.actions;
+    expect(actions.map(a => a.title)).toEqual(['🟢 Log', '🟡 Log', '🔴 Log']);
+    for (const a of actions) expect(a.pressAction.launchActivity).toBe('default');
   });
 });
 
@@ -266,11 +266,18 @@ describe('countdown in the title (per-second re-post)', () => {
   test('title carries the big number, body carries next exercise + weights', async () => {
     await widget.showRestWidget({
       restEndTimeMs: Date.now() + 45000, totalSecs: 45,
-      nextExerciseName: 'Incline Bench Press 30°', lastWeight: 28, lastReps: 10, secsLeft: 45,
+      nextExerciseName: 'Incline Bench Press 30°', setupLoad: '28 kg each', nextReps: 10, secsLeft: 45,
     });
     const n = notifeeMod.__displayed[0];
     expect(n.title).toBe('Rest for 45 seconds');
-    expect(n.body).toBe('Next: Incline Bench Press 30°  28kg × 10');
+    expect(n.body).toBe('Next: 28 kg each × 10 · Incline Bench Press 30°');
+  });
+
+  test('shows the starting load before any rep count is recorded', async () => {
+    await widget.showRestWidget({
+      restEndTimeMs: Date.now() + 45000, nextExerciseName: 'Assisted Pull-ups', setupLoad: '14 kg assist',
+    });
+    expect(notifeeMod.__displayed[0].body).toBe('Next: 14 kg assist · Assisted Pull-ups');
   });
 
   test('singular at 1 second', async () => {
@@ -349,21 +356,18 @@ describe('native widget routing (broadcast actions keep the shade open)', () => 
     expect(notifee.displayNotification).not.toHaveBeenCalled();
   });
 
-  test('quick action is sent WITHOUT launchApp; "Open to edit" with it', async () => {
+  test('rating log buttons are sent WITHOUT launchApp', async () => {
     const show = withNative();
     await widget.showGoWidget({ exerciseName: 'Bench', setNum: 1, totalSets: 3 });
     const buttons = show.mock.calls[0][0].buttons;
-    const logSame = buttons.find(b => b.id === widget.ACTION_LOG_SAME);
-    const openEdit = buttons.find(b => b.id === widget.ACTION_OPEN_EDIT);
-    expect(logSame.launchApp).toBe(false);
-    expect(openEdit.launchApp).toBe(true);
+    expect(buttons.map(b => b.id)).toEqual([widget.ACTION_LOG_EASY, widget.ACTION_LOG_OK, widget.ACTION_LOG_HARD]);
+    for (const b of buttons) expect(b.launchApp).toBe(false);
   });
 
   test('final set marks the quick action as launching the app', async () => {
     const show = withNative();
     await widget.showGoWidget({ exerciseName: 'Lunges', setNum: 3, totalSets: 3, isFinalSet: true });
-    const logSame = show.mock.calls[0][0].buttons.find(b => b.id === widget.ACTION_LOG_SAME);
-    expect(logSame.launchApp).toBe(true);
+    for (const b of show.mock.calls[0][0].buttons) expect(b.launchApp).toBe(true);
   });
 
   test('rest widget passes the countdown target as chronoUntil', async () => {

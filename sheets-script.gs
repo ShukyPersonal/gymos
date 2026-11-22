@@ -55,6 +55,7 @@ function doGet(e) {
         reps: row[4] === '' || row[4] == null ? null : Number(row[4]),
         target_reps: row[5] === '' || row[5] == null ? null : Number(row[5]),
         skipped: row[7] === 'Yes',
+        feel: row[9] ? String(row[9]) : null,
       });
     }
 
@@ -85,7 +86,7 @@ function doPost(e) {
     }
 
     // workout rows
-    const sheet = getOrCreateSheet('Workouts', ['Date', 'Exercise', 'Set #', 'Weight (kg)', 'Reps', 'Target Reps', 'Hit Target', 'Skipped']);
+    const sheet = getOrCreateSheet('Workouts', ['Date', 'Exercise', 'Set #', 'Weight (kg)', 'Reps', 'Target Reps', 'Hit Target', 'Skipped', 'Day', 'Feel']);
     for (const row of data.rows) {
       sheet.appendRow(row);
     }

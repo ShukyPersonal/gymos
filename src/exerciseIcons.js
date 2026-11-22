@@ -5,5 +5,6 @@ export const EXERCISE_ICONS = {
   lateral_raises: require('../assets/exercises/lateral_raises.png'),
   hammer_curls: require('../assets/exercises/hammer_curls.png'),
   dragon_flag: require('../assets/exercises/dragon_flag.png'),
+  hack_squat: require('../assets/exercises/hack_squat.png'),
   walking_lunges: require('../assets/exercises/walking_lunges.png'),
 };

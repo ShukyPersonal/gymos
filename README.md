@@ -2,7 +2,7 @@
 
 My personal gym app. It runs a fixed workout program on my Android phone, tells me what to lift next, times the rest between sets, rings a boxing bell when rest is over and logs every set.
 
-One user (me), one phone (Pixel 10). No server and no subscription. Workouts stay on the phone and are backed up to a Google Sheet.
+One user (me), one phone (Pixel 10). No server and no subscription. Workouts stay on the phone. A Google Sheet backup is optional.
 
 This file covers why the app exists, what I'm training for and how we got here.
 
@@ -15,7 +15,7 @@ I wanted a coach in my pocket that does four things well:
 - **Knows the program.** It shows the next exercise, weight and reps without me thinking about it.
 - **Runs my rest.** It counts down and rings a bell I can hear over my music, even with the phone locked in my pocket.
 - **Works from the notification.** Most sets I log straight from the notification without opening the app (15 to 22 button presses a workout).
-- **Pushes progression.** Double progression: hit the top of the rep range on every set, then add weight.
+- **Shows what I did last time.** If I've logged that exercise before, the app fills in my last weight and reps. I can see how recent sets felt.
 
 The gym apps I tried either did too much or couldn't get the rest bell right. Building my own was cheaper than putting up with them.
 
@@ -26,8 +26,8 @@ The gym apps I tried either did too much or couldn't get the rest bell right. Bu
 **Current phase: a cut (Sep 2026).** Keep strength and muscle while losing fat.
 
 - **Two lifting days a week**, Monday and Thursday. Surf class on Friday.
-- **About 45 minutes a session.** 26 sets, supersets with short rests.
-- **The same seven exercises.** I change sets, order and rest, but I don't add exercises.
+- **About 45 minutes a session.** Supersets with short rests.
+- **The same lifts week to week.** I change the sets, order and rest time.
 - **Keep progressing on the main lifts** even while cutting. Volume follows Dr. Mike Israetel / RP guidance: roughly 10 to 11 hard sets per muscle per session at most.
 - **Look after the surf.** Paddling works lats, triceps, rear and side delts and traps. So the Thursday session puts legs first and leaves the upper body fresher for Friday.
 
@@ -45,25 +45,27 @@ The gym apps I tried either did too much or couldn't get the rest bell right. Bu
 | Dragon Flag | bodyweight × 15 | 6–10 | Past the range. No weight to add, needs a harder variation |
 | Walking Lunges | 10 kg × 14 | 10 per leg | Due to go to 12 kg |
 
-Weights are per dumbbell. These numbers stayed the same from late July to mid September. The app pre-fills the last values, and "Log same" logs them, so the "add weight" suggestion never made it into the notification I actually train from. Worth fixing so the app really pushes progression.
+Weights are per dumbbell. These numbers stayed the same from late July to mid September. At the time, the app filled in my last values and the "Log same" button in the notification logged them again.
 
 ---
 
 ## The program
 
-Both days use the same four blocks and the same set counts. Only the order changes. The full definition is in [program.json](program.json).
+Both days use the same four blocks and 29 sets. Only the order changes. The full definition is in [program.json](program.json).
 
 | Block | Exercises | Sets | Rest |
 |---|---|---|---|
 | Push/Pull (superset) | Assisted Pull-ups, Incline Bench 30° | 5 + 4 | 45 s |
 | Chest/Shoulders (superset) | Lateral Raises, Incline Flyes 30° | 4 + 3 | 30 s |
 | Biceps/Abs (superset) | Hammer Curls, Dragon Flag | 4 + 3 | 30 s |
-| Legs | Walking Lunges | 3 | 90 s |
+| Legs | Hack Squat, Walking Lunges | 3 + 3 | 90 s |
 
 - **Day A (Monday), upper body first:** Push/Pull → Chest/Shoulders → Biceps/Abs → Legs
 - **Day B (Thursday), legs first:** Legs → Biceps/Abs → Push/Pull → Chest/Shoulders
 
 The app picks the day by itself. The first workout of the week follows the weekday (Mon–Wed = A, Thu–Sun = B) and the next one gets the other day. A pill on the home screen lets me switch.
+
+I can switch between exercises in a superset. If the equipment is busy, I tap **Come back later** and the app saves my place. The rest screen and notification show the load for the next set. I can log and rate sets in the app or use the notification to log with the values already on the set screen.
 
 ---
 
@@ -96,7 +98,7 @@ The app picks the day by itself. The first workout of the week follows the weekd
 
 ## Open items
 
-- **Progression isn't reaching me.** See the lift table above. The "add weight" suggestion should pre-fill or show in the notification.
+- **Weight progression is manual.** The app shows my last weight. I decide when to add more.
 - **Final-set button** is fixed but still hasn't been confirmed in a real workout.
 - **Duplicate rows in the Workouts sheet.** Sessions since Aug 22 were uploaded 2 to 4 times, probably from overlapping syncs. Fix: make sync run one at a time and merge before writing.
 - **11 fake test rows** dated 13/08/2026 at the bottom of the Workouts sheet need deleting by hand.
@@ -113,9 +115,8 @@ React Native with Expo, built for Android through EAS. JavaScript-only changes s
 ## Run it yourself
 
 1. Run `npm install`.
-2. Deploy `sheets-script.gs` as an Apps Script web app, and put your spreadsheet ID in it.
-3. Create `.env` with `EXPO_PUBLIC_SHEETS_WEBHOOK=...` and `EXPO_PUBLIC_LOGS_WEBHOOK=...` (the web app URLs).
-4. Put your own Expo account and EAS project ID in `app.json`.
-5. Run `npm test`, then build with `npx eas-cli build -p android`.
+2. Put your own Expo account and EAS project ID in `app.json`. Use the same project ID in `updates.url`.
+3. For an optional workout backup, put your spreadsheet ID in `sheets-script.gs` and deploy it as an Apps Script web app. Create a local `.env` file with `EXPO_PUBLIC_SHEETS_WEBHOOK` set to the web app URL. If you have a separate webhook for diagnostic logs, set `EXPO_PUBLIC_LOGS_WEBHOOK` there too.
+4. Run `npm test`, then build with `npx eas-cli build -p android --profile preview`.
 
 Built with Claude Code.

@@ -34,7 +34,10 @@ const bicepsAbs = [
   'hammer_curls#3', 'dragon_flag#3',
   'hammer_curls#4',
 ];
-const legs = ['walking_lunges#1', 'walking_lunges#2', 'walking_lunges#3'];
+const legs = [
+  'hack_squat#1', 'hack_squat#2', 'hack_squat#3',
+  'walking_lunges#1', 'walking_lunges#2', 'walking_lunges#3',
+];
 
 describe('training days', () => {
   test('Day A runs upper body first', () => {
@@ -45,10 +48,10 @@ describe('training days', () => {
     expect(walk('B')).toEqual([...legs, ...bicepsAbs, ...pushPull, ...chestShoulders]);
   });
 
-  test('both days are 26 sets, matching the progress bar total', () => {
-    expect(walk('A')).toHaveLength(26);
-    expect(walk('B')).toHaveLength(26);
-    expect(prog.totalProgramSets()).toBe(26);
+  test('both days are 29 sets, matching the progress bar total', () => {
+    expect(walk('A')).toHaveLength(29);
+    expect(walk('B')).toHaveLength(29);
+    expect(prog.totalProgramSets()).toBe(29);
   });
 
   test('a superset never schedules the same exercise twice in a row', () => {
@@ -56,7 +59,7 @@ describe('training days', () => {
       const ids = walk(day).map(x => x.split('#')[0]);
       for (let i = 1; i < ids.length; i++) {
         // back-to-back sets are only expected in the solo legs block
-        if (ids[i] === ids[i - 1]) expect(ids[i]).toBe('walking_lunges');
+        if (ids[i] === ids[i - 1]) expect(['hack_squat', 'walking_lunges']).toContain(ids[i]);
       }
     }
   });
@@ -77,7 +80,7 @@ describe('training days', () => {
 
   test("rest after a set comes from that set's block", () => {
     const at = (block_idx, set_num) => ({ day: 'B', block_idx, exercise_idx: 0, set_num, sets: [] });
-    expect(prog.getRestSeconds(at(0, 3))).toBe(90); // last lunge set
+    expect(prog.getRestSeconds(at(0, 3))).toBe(90); // last hack squat set
     expect(prog.getRestSeconds(at(1, 1))).toBe(30); // hammer curls
     expect(prog.getRestSeconds(at(2, 1))).toBe(45); // pull-ups
   });

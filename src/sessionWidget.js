@@ -43,9 +43,25 @@ let lastLoggedRestEnd = null;
 export const WIDGET_CHANNEL_ID = 'session-widget-v2';
 
 export const ACTION_SKIP_REST = 'skip-rest';
+// One "log the pre-filled values" button per set rating (Oct 2026). They
+// replaced "Log same" and "Open to edit"; tapping the notification body still
+// opens the app to edit.
+export const ACTION_LOG_EASY = 'log-easy';
+export const ACTION_LOG_OK = 'log-ok';
+export const ACTION_LOG_HARD = 'log-hard';
+export const FEEL_BY_ACTION = {
+  [ACTION_LOG_EASY]: 'easy',
+  [ACTION_LOG_OK]: 'ok',
+  [ACTION_LOG_HARD]: 'hard',
+};
+// Old ids remain recognizable after an OTA. "Log same" can no longer log a
+// set because ratings are mandatory; the app instead shows the rating prompt.
 export const ACTION_LOG_SAME = 'log-same';
 export const ACTION_OPEN_EDIT = 'open-edit';
-export const WIDGET_ACTION_IDS = [ACTION_SKIP_REST, ACTION_LOG_SAME, ACTION_OPEN_EDIT];
+export const WIDGET_ACTION_IDS = [
+  ACTION_SKIP_REST, ACTION_LOG_EASY, ACTION_LOG_OK, ACTION_LOG_HARD,
+  ACTION_LOG_SAME, ACTION_OPEN_EDIT,
+];
 
 // Create the (silent, low-importance) widget channel. Call once on mount.
 export async function setupWidgetChannel() {
@@ -127,7 +143,7 @@ async function displayWidget(payload, logMsg, logData, quiet = false) {
   }
 }
 
-export async function showRestWidget({ restEndTimeMs, totalSecs, nextExerciseName, lastWeight, lastReps, secsLeft }) {
+export async function showRestWidget({ restEndTimeMs, nextExerciseName, setupLoad, nextReps, secsLeft }) {
   const endStr = formatEndTime(restEndTimeMs);
   // Big, readable countdown in the TITLE. Android's chronometer can only
   // render in the small timestamp slot, so the large number requires
@@ -138,13 +154,11 @@ export async function showRestWidget({ restEndTimeMs, totalSecs, nextExerciseNam
   const title = n > 0
     ? `Rest for ${n} second${n === 1 ? '' : 's'}`
     : 'Rest done — go!';
-  const weightStr = lastWeight != null && lastReps != null
-    ? `  ${lastWeight}kg × ${lastReps}`
-    : '';
+  const setup = setupLoad ? `${setupLoad}${nextReps != null ? ` × ${nextReps}` : ''} · ` : '';
   await displayWidget({
     id: NOTIF_ID,
     title,
-    body: `Next: ${nextExerciseName}${weightStr}`,
+    body: `Next: ${setup}${nextExerciseName}`,
     // Quick actions omit `launchActivity` so they act WITHOUT opening the
     // app: the press is delivered to notifee's background event handler
     // (index.js) → widgetActions bridge → App.js handler.
@@ -164,23 +178,28 @@ export async function showRestWidget({ restEndTimeMs, totalSecs, nextExerciseNam
   lastLoggedRestEnd = restEndTimeMs;
 }
 
-export async function showGoWidget({ exerciseName, setNum, totalSets, lastWeight, lastReps, isBodyweight, isFinalSet = false }) {
+export async function showGoWidget({
+  exerciseName, setNum, totalSets, lastWeight, lastReps, isBodyweight,
+  isFinalSet = false, openWorkout = isFinalSet,
+}) {
   let lastStr = '';
   if (isBodyweight && lastReps != null) lastStr = `Last: ${lastReps} reps`;
   else if (lastWeight != null && lastReps != null) lastStr = `Last: ${lastWeight}kg × ${lastReps}`;
-  // The final set ends the workout on the Summary screen, which only exists
-  // in the app — so that one press DOES launch it. Every other press stays
-  // in the notification drawer.
-  const logSameAction = isFinalSet
-    ? { title: 'Log & finish ✓', pressAction: { id: ACTION_LOG_SAME, launchActivity: 'default' } }
-    : { title: 'Log same ✓', pressAction: { id: ACTION_LOG_SAME } };
+  // Open the app if the next screen is the summary or asks what to do with
+  // waiting exercises. Ordinary log actions stay in the notification drawer.
+  const verb = isFinalSet ? 'Finish' : 'Log';
+  const logAction = (emoji, id) => ({
+    title: `${emoji} ${verb}`,
+    pressAction: openWorkout ? { id, launchActivity: 'default' } : { id },
+  });
   await displayWidget({
     id: NOTIF_ID,
     title: `${exerciseName} · Set ${setNum}/${totalSets}`,
     body: lastStr || 'Tap to log set',
     android: baseAndroid([
-      logSameAction,
-      { title: 'Open to edit', pressAction: { id: ACTION_OPEN_EDIT, launchActivity: 'default' } },
+      logAction('🟢', ACTION_LOG_EASY),
+      logAction('🟡', ACTION_LOG_OK),
+      logAction('🔴', ACTION_LOG_HARD),
     ]),
   }, 'showGoWidget', { exerciseName, setNum, totalSets, isFinalSet });
 }

@@ -132,11 +132,13 @@ export async function syncToSheets(history) {
         set.weight ?? '',
         set.reps ?? '',
         set.target_reps ?? '',
-        set.reps >= set.target_reps ? 'Yes' : 'No',
+        // Targets were removed (Oct 2026) — new sets have none, so blank.
+        set.target_reps == null ? '' : (set.reps >= set.target_reps ? 'Yes' : 'No'),
         set.skipped ? 'Yes' : 'No',
-        // Column I: training day. The Apps Script appends rows as given and
-        // doGet only reads columns A–H, so no script change is needed.
+        // Column I: training day. The Apps Script appends rows as given.
         session.day ?? '',
+        // Column J: how the set felt — easy / ok / hard, blank when not rated.
+        set.feel ?? '',
       ]);
     }
   }

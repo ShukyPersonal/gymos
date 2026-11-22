@@ -60,11 +60,3 @@ function latestSets(sessions) {
   }
   return seen;
 }
-
-// History for suggestNext: the day's own sessions once that day has logged the
-// exercise, otherwise everything.
-export function historyForDay(history, day, exerciseId) {
-  const same = history.filter(s => s.day === day);
-  const logged = same.some(s => (s.sets || []).some(x => x.exercise_id === exerciseId && !x.skipped));
-  return logged ? same : history;
-}

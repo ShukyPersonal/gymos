@@ -30,56 +30,132 @@ export function blocksForDay(dayId) {
   return findDay(dayId).block_order.map(id => program.blocks.find(b => b.id === id));
 }
 
-export function suggestNext(exerciseId, history) {
-  const ex = findExercise(exerciseId);
+function pendingSets(state, exercise) {
+  const handled = new Set((state.sets || [])
+    .filter(set => set.exercise_id === exercise.id)
+    .map(set => set.set_num));
+  return Array.from({ length: exercise.sets }, (_, i) => i + 1)
+    .filter(setNum => !handled.has(setNum));
+}
 
-  for (let i = history.length - 1; i >= 0; i--) {
-    const session = history[i];
-    const sets = session.sets.filter(s => s.exercise_id === exerciseId && !s.skipped);
-    if (sets.length === 0) continue;
+// The next set of an exercise is based on what was logged, so switching away
+// and back never silently skips a set. Skipped sets count as handled too.
+export function nextSetForExercise(state, exerciseId) {
+  const exercise = currentBlock(state)?.exercises.find(item => item.id === exerciseId);
+  return exercise ? pendingSets(state, exercise)[0] ?? null : null;
+}
 
-    const lastWeight = sets[0].weight;
-    const lastReps = sets.map(s => s.reps);
-    const allHitTop = lastReps.every(r => r >= ex.rep_range[1]);
+export function waitingExercises(state) {
+  const blocks = blocksForDay(state.day);
+  return (state.waiting_exercises ?? []).map(position => {
+    const exercise = blocks[position.block_idx].exercises[position.exercise_idx];
+    const sets = pendingSets(state, exercise);
+    return { ...position, exercise, nextSet: sets[0], remaining: sets.length };
+  }).filter(item => item.remaining > 0);
+}
 
-    if (allHitTop && ex.weight_increment > 0) {
-      const newWeight = ex.assist_mode
-        ? Math.max(0, lastWeight - ex.weight_increment)
-        : lastWeight + ex.weight_increment;
-      return {
-        weight: newWeight,
-        target_reps: ex.rep_range[0],
-        last_summary: `Last: ${lastWeight}kg × ${lastReps.join(', ')}`,
-        is_pr: true,
-        note: ex.assist_mode ? `PR! Reducing assist to ${newWeight}kg` : `PR! Adding weight → ${newWeight}kg`,
-      };
-    } else {
-      const targetReps = Math.min(ex.rep_range[1], Math.max(...lastReps) + 1);
-      return {
-        weight: lastWeight,
-        target_reps: targetReps,
-        last_summary: `Last: ${lastWeight}kg × ${lastReps.join(', ')}`,
-        is_pr: false,
-        note: `Target: ${lastWeight}kg, aim for ≥${targetReps} reps`,
-      };
+export function canDeferExercise(state) {
+  const block = currentBlock(state);
+  return !state.return_cursor && block?.type === 'superset'
+    && state.block_idx + 1 < blocksForDay(state.day).length
+    && nextSetForExercise(state, block.exercises[state.exercise_idx]?.id) !== null
+    && block.exercises.every((exercise, index) =>
+      index === state.exercise_idx || pendingSets(state, exercise).length === 0);
+}
+
+export function deferExercise(state) {
+  if (!canDeferExercise(state)) return state;
+  return {
+    ...state,
+    waiting_exercises: [...(state.waiting_exercises ?? []), {
+      block_idx: state.block_idx,
+      exercise_idx: state.exercise_idx,
+    }],
+    block_idx: state.block_idx + 1,
+    exercise_idx: 0,
+    set_num: 1,
+    flex_order: false,
+  };
+}
+
+export function resumeWaitingExercise(state, exerciseId) {
+  if (state.return_cursor) return state;
+  const waiting = waitingExercises(state).find(item => item.exercise.id === exerciseId);
+  if (!waiting) return state;
+  return {
+    ...state,
+    return_cursor: {
+      block_idx: state.block_idx,
+      exercise_idx: state.exercise_idx,
+      set_num: state.set_num,
+      flex_order: state.flex_order ?? false,
+    },
+    block_idx: waiting.block_idx,
+    exercise_idx: waiting.exercise_idx,
+    set_num: waiting.nextSet,
+    flex_order: true,
+  };
+}
+
+export function returnFromWaitingExercise(state) {
+  if (!state.return_cursor) return state;
+  const { return_cursor: cursor, ...session } = state;
+  return { ...session, ...cursor };
+}
+
+export function switchExercise(state, exerciseId) {
+  const block = currentBlock(state);
+  if (block?.type !== 'superset') return state;
+  const exerciseIdx = block.exercises.findIndex(ex => ex.id === exerciseId);
+  if (exerciseIdx < 0 || exerciseIdx === state.exercise_idx) return state;
+  const nextSet = nextSetForExercise(state, exerciseId);
+  if (nextSet === null) return state;
+  return { ...state, exercise_idx: exerciseIdx, set_num: nextSet, flex_order: true };
+}
+
+function advanceFlexibleSuperset(state, block) {
+  const current = block.exercises[state.exercise_idx];
+  const handled = new Set((state.sets || [])
+    .map(set => `${set.exercise_id}:${set.set_num}`));
+  // `advance` is also used to preview the final set, before it is saved.
+  handled.add(`${current.id}:${state.set_num}`);
+
+  // Once someone switches exercises, continue that exercise until they tap
+  // the other pill or finish it. Then return to the first pending set.
+  for (let setNum = state.set_num + 1; setNum <= current.sets; setNum++) {
+    if (!handled.has(`${current.id}:${setNum}`)) {
+      return { ...state, set_num: setNum };
     }
   }
-
-  return {
-    weight: ex.starting_weight,
-    target_reps: ex.rep_range[0],
-    last_summary: 'First session — no prior data',
-    is_pr: false,
-    note: `Start: ${ex.starting_weight}kg, aim for ≥${ex.rep_range[0]} reps`,
-  };
+  const maxSets = Math.max(...block.exercises.map(ex => ex.sets));
+  for (let setNum = 1; setNum <= maxSets; setNum++) {
+    for (let exerciseIdx = 0; exerciseIdx < block.exercises.length; exerciseIdx++) {
+      const ex = block.exercises[exerciseIdx];
+      if (setNum <= ex.sets && !handled.has(`${ex.id}:${setNum}`)) {
+        return { ...state, exercise_idx: exerciseIdx, set_num: setNum };
+      }
+    }
+  }
+  return { ...state, block_idx: state.block_idx + 1, exercise_idx: 0, set_num: 1, flex_order: false };
 }
 
 export function advance(state) {
   const s = { ...state, sets: state.sets };
-  const block = blocksForDay(s.day)[s.block_idx];
+  const block = currentBlock(s);
   if (!block) return s;
 
+  if (s.return_cursor) {
+    const exercise = block.exercises[s.exercise_idx];
+    // advance also previews the set before it is recorded for the notification.
+    const nextSet = pendingSets(s, exercise).find(setNum => setNum !== s.set_num);
+    if (nextSet !== undefined) return { ...s, set_num: nextSet };
+    const waiting = s.waiting_exercises.filter(item =>
+      item.block_idx !== s.block_idx || item.exercise_idx !== s.exercise_idx);
+    return returnFromWaitingExercise({ ...s, waiting_exercises: waiting });
+  }
+
   if (block.type === 'superset') {
+    if (s.flex_order) return advanceFlexibleSuperset(s, block);
     for (let i = s.exercise_idx + 1; i < block.exercises.length; i++) {
       if (s.set_num <= block.exercises[i].sets) {
         return { ...s, exercise_idx: i };
@@ -106,7 +182,7 @@ export function advance(state) {
 }
 
 export function isComplete(state) {
-  return state.block_idx >= blocksForDay(state.day).length;
+  return state.block_idx >= blocksForDay(state.day).length && waitingExercises(state).length === 0;
 }
 
 export function currentBlock(state) {
@@ -122,9 +198,8 @@ export function currentExercise(state) {
 export function getRestSeconds(state) {
   const block = currentBlock(state);
   if (!block) return 60;
-  return block.type === 'superset'
-    ? (block.rest_between_exercises_sec || 60)
-    : (block.rest_between_sets_sec || 90);
+  if (block.type !== 'superset') return block.rest_between_sets_sec || 90;
+  return block.rest_between_exercises_sec || 60;
 }
 
 export function summarizeSession(session) {
@@ -135,7 +210,6 @@ export function summarizeSession(session) {
   }
 
   const exercises = [];
-  const prs = [];
 
   for (const [exId, sets] of Object.entries(byEx)) {
     const ex = findExercise(exId);
@@ -144,12 +218,9 @@ export function summarizeSession(session) {
     const repsStr = done.map(s => s.reps).join(', ');
     const weight = done[0]?.weight ?? 0;
     exercises.push({ name: ex.name, weight, repsStr, skipped, setsCount: sets.length, doneSets: done.length });
-    if (!skipped && done.length === ex.sets && done.every(s => s.reps >= ex.rep_range[1])) {
-      prs.push(ex.name);
-    }
   }
 
-  return { exercises, prs, duration_min: session.duration_min, day: session.day ?? null };
+  return { exercises, duration_min: session.duration_min, day: session.day ?? null };
 }
 
 // Would logging the current set finish the whole program?

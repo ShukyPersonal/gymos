@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
 
-export default function PlusMinusInput({ value, onChange, step = 1, placeholder, autoFocus, compact = false }) {
+export default function PlusMinusInput({ value, onChange, step = 1, placeholder, compact = false }) {
   function adjust(delta) {
     const current = parseFloat(value) || 0;
     const next = Math.max(0, parseFloat((current + delta).toFixed(1)));
@@ -22,7 +22,6 @@ export default function PlusMinusInput({ value, onChange, step = 1, placeholder,
         value={value}
         onChangeText={onChange}
         placeholder={placeholder}
-        autoFocus={autoFocus}
         returnKeyType="done"
       />
       <TouchableOpacity style={btnStyle} onPress={() => adjust(step)}>

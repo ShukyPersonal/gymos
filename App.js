@@ -31,7 +31,7 @@ import notifee, { EventType as NotifeeEventType } from '@notifee/react-native';
 import * as Notifications from 'expo-notifications';
 import {
   setupWidgetChannel, showRestWidget, showGoWidget, dismissSessionWidget,
-  ACTION_SKIP_REST, ACTION_LOG_SAME, WIDGET_ACTION_IDS,
+  ACTION_SKIP_REST, ACTION_LOG_SAME, WIDGET_ACTION_IDS, FEEL_BY_ACTION,
 } from './src/sessionWidget';
 import { setWidgetActionListener } from './src/widgetActions';
 import * as NativeWidget from './modules/gymos-widget';
@@ -72,9 +72,13 @@ import ErrorBoundary from './src/ErrorBoundary';
 import { loadHistory, loadState, saveState, clearState, finishSession, syncToSheets, loadLastSyncTime, restoreHistoryIfEmpty } from './src/storage';
 import {
   currentBlock, currentExercise, advance, isComplete,
-  suggestNext, getRestSeconds, summarizeSession, totalProgramSets, isFinalSet, findDay,
+  getRestSeconds, summarizeSession, totalProgramSets, findDay, blocksForDay,
+  nextSetForExercise, switchExercise, waitingExercises, canDeferExercise,
+  deferExercise, resumeWaitingExercise, returnFromWaitingExercise,
 } from './src/progression';
-import { pickTrainingDay, lastValuesForDay, historyForDay } from './src/trainingDay';
+import { nextSetSetup } from './src/setSetup';
+import { pickTrainingDay, lastValuesForDay } from './src/trainingDay';
+import { recentRatingsForExercise } from './src/ratingHistory';
 import ParticleTimer from './src/ParticleTimer';
 import Explosion from './src/Explosion';
 import Speeder from './src/Speeder';
@@ -85,8 +89,16 @@ import program from './program.json';
 
 const C = {
   bg: '#FAFAFA', card: '#FFFFFF', primary: '#1A1A1A',
-  accent: '#2D7DD2', muted: '#888', border: '#E8E8E8', pr: '#F5A623',
+  accent: '#2D7DD2', muted: '#888', border: '#E8E8E8',
 };
+
+// Set rating buttons. The id is what is saved on the set and synced to Sheets.
+const FEELS = [
+  { id: 'easy', label: 'Easy', color: '#2E9E4F', tint: '#EAF7EE' },
+  { id: 'ok',   label: 'OK',   color: '#B98A00', tint: '#FFF7DD' },
+  { id: 'hard', label: 'Hard', color: '#D0342C', tint: '#FDECEB' },
+];
+const RATING_DOT_COLORS = { easy: '#7DBD45', ok: '#FACD35', hard: '#F04C49' };
 
 const TOTAL_SETS = totalProgramSets();
 
@@ -98,7 +110,9 @@ function AppInner() {
   const [step, setStep] = useState('WEIGHT');
   const [inputWeight, setInputWeight] = useState('');
   const [inputReps, setInputReps] = useState('');
-  const [suggestion, setSuggestion] = useState(null);
+  // How the set felt: 'easy' | 'ok' | 'hard', or null when not rated.
+  const [feel, setFeel] = useState(null);
+  const [feelRequired, setFeelRequired] = useState(false);
   const [restTotal, setRestTotal] = useState(0);
   const [restSecsLeft, setRestSecsLeft] = useState(0);
   const restEndTimeRef = useRef(null);
@@ -109,6 +123,7 @@ function AppInner() {
   const [showExplosion, setShowExplosion] = useState(false);
   const prevStateRef = useRef(null);
   const lastSetValuesRef = useRef({});
+  const workoutActionRunning = useRef(false);
   const restEndTriggeredRef = useRef(false);
   // Set to true if the OS-delivered bell notification (notifee) fires while
   // the JS thread was suspended — used to avoid a double-ring when JS wakes.
@@ -353,7 +368,7 @@ function AppInner() {
       }
       setHistory(h);
       currentDayRef.current = s && !isComplete(s) ? s.day : null;
-      seedLastValuesFromHistory(h, currentDayRef.current);
+      seedLastValuesFromHistory(s ? [...h, { day: s.day, sets: s.sets }] : h, currentDayRef.current);
       setLastSyncTime(lastSync);
       // Retry any sessions that failed to sync (e.g. no signal at the gym)
       syncToSheets(h).then(r => {
@@ -366,12 +381,8 @@ function AppInner() {
         startLogSession();
         glog('session', 'resumed in-progress workout', { started_at: s.started_at, sets_logged: s.sets?.length });
         setState(s);
-        const ex = currentExercise(s);
-        const sug = suggestNext(ex.id, historyForDay(h, s.day, ex.id));
-        const last = lastSetValuesRef.current[ex.id];
-        setSuggestion(sug);
-        setInputWeight(last ? String(last.weight) : String(sug.weight));
-        setInputReps(last ? String(last.reps) : '');
+        const exercise = currentExercise(s);
+        if (exercise) prefillInputs(exercise);
         setStep('WEIGHT');
         setScreen('workout');
       } else {
@@ -522,6 +533,16 @@ function AppInner() {
     lastSetValuesRef.current = { ...lastValuesForDay(h, day), ...lastSetValuesRef.current };
   }
 
+  // Fill the inputs with the last values done for this exercise — the same
+  // values the notification shows. First time ever: the program's start weight.
+  function prefillInputs(ex) {
+    const setup = nextSetSetup(ex, lastSetValuesRef.current[ex.id]);
+    setInputWeight(String(setup.weight));
+    setInputReps(setup.reps == null ? '' : String(setup.reps));
+    setFeel(null);
+    setFeelRequired(false);
+  }
+
   function autoSync(updatedHistory) {
     syncToSheets(updatedHistory).then(r => {
       if (r.status === 'ok') setLastSyncTime(new Date());
@@ -532,9 +553,13 @@ function AppInner() {
   useEffect(() => {
     if (screen !== 'workout' || !state) return;
     const ex = currentExercise(state);
-    if (!ex) return;
+    if (!ex) {
+      dismissSessionWidget();
+      return;
+    }
     const last = lastSetValuesRef.current[ex.id];
     if (step === 'WEIGHT') {
+      const next = advance(state);
       showGoWidget({
         exerciseName: ex.name,
         setNum: state.set_num,
@@ -542,15 +567,16 @@ function AppInner() {
         lastWeight: last?.weight,
         lastReps: last?.reps,
         isBodyweight: ex.bodyweight === true,
-        isFinalSet: isFinalSet(state),
+        isFinalSet: isComplete(next),
+        openWorkout: !currentExercise(next),
       });
     } else if (step === 'REST') {
+      const setup = nextSetSetup(ex, last);
       showRestWidget({
         restEndTimeMs: restEndTimeRef.current,
-        totalSecs: restTotal,
         nextExerciseName: ex.name,
-        lastWeight: last?.weight,
-        lastReps: last?.reps,
+        setupLoad: setup.notificationLoad,
+        nextReps: setup.reps,
         secsLeft: restSecsLeft,
       });
     }
@@ -587,10 +613,10 @@ function AppInner() {
         setRestSecsLeft(0);
         setStep('WEIGHT');
       }
-    } else if (action === ACTION_LOG_SAME) {
+    } else if (action === ACTION_LOG_SAME || FEEL_BY_ACTION[action]) {
       if (step === 'WEIGHT' && state) {
         const r = parseInt(inputReps);
-        if (!isNaN(r) && r > 0) logSet();
+        if (!isNaN(r) && r > 0) runWorkoutAction(() => logSet(FEEL_BY_ACTION[action] ?? null));
       }
     }
   };
@@ -611,12 +637,7 @@ function AppInner() {
     // may come from the other day, where each lift sits elsewhere in the session.
     lastSetValuesRef.current = lastValuesForDay(history, day);
     setState(fresh);
-    const ex = currentExercise(fresh);
-    const sug = suggestNext(ex.id, historyForDay(history, day, ex.id));
-    const last = lastSetValuesRef.current[ex.id];
-    setSuggestion(sug);
-    setInputWeight(last ? String(last.weight) : String(sug.weight));
-    setInputReps(last ? String(last.reps) : '');
+    prefillInputs(currentExercise(fresh));
     setStep('WEIGHT');
     setScreen('workout');
   }
@@ -629,32 +650,78 @@ function AppInner() {
     setCanUndo(false);
     await saveState(prev);
     setState(prev);
-    const ex = currentExercise(prev);
-    const sug = suggestNext(ex.id, historyForDay(history, prev.day, ex.id));
-    const last = lastSetValuesRef.current[ex.id];
-    setSuggestion(sug);
-    setInputWeight(last ? String(last.weight) : String(sug.weight));
-    setInputReps(last ? String(last.reps) : '');
+    prefillInputs(currentExercise(prev));
     setStep('WEIGHT');
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
   }
 
-  async function logSet() {
+  async function handleSwitchExercise(exerciseId) {
+    if (step !== 'WEIGHT' || !state) return;
+    const next = switchExercise(state, exerciseId);
+    if (next === state) return;
+    await saveState(next);
+    setState(next);
+    prefillInputs(currentExercise(next));
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }
+
+  async function runWorkoutAction(action) {
+    if (workoutActionRunning.current) return;
+    workoutActionRunning.current = true;
+    try {
+      await action();
+    } catch (error) {
+      glog('workout-action', 'failed', { error: String(error) });
+      Alert.alert('Could not save workout', 'Try again.');
+    } finally {
+      workoutActionRunning.current = false;
+    }
+  }
+
+  async function moveWorkoutCursor(next) {
+    if (next === state) return;
+    await saveState(next);
+    setState(next);
+    const exercise = currentExercise(next);
+    if (exercise) {
+      prefillInputs(exercise);
+    } else {
+      setRestSecsLeft(0);
+      setShowExplosion(false);
+      setStep('WEIGHT');
+      await cancelAllPendingBells();
+      await dismissBellFromDrawer();
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }
+
+  const onResumeWaiting = id => runWorkoutAction(() =>
+    moveWorkoutCursor(resumeWaitingExercise(state, id)));
+
+  // `rating` comes from a notification button; the in-app button uses the
+  // rating selected on screen.
+  async function logSet(rating = feel) {
+    const ex = currentExercise(state);
+    if (!ex) return;
+    if (!FEELS.some(option => option.id === rating)) {
+      setFeelRequired(true);
+      return;
+    }
+    setFeelRequired(false);
     const r = parseInt(inputReps);
     if (isNaN(r) || r <= 0) return;
     const w = parseFloat(inputWeight);
-    const weight = isNaN(w) ? suggestion.weight : w;
+    const weight = isNaN(w) ? ex.starting_weight : w;
 
     prevStateRef.current = state;
     setCanUndo(true);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-    const ex = currentExercise(state);
     // Remember what was just logged for this exercise
     lastSetValuesRef.current = { ...lastSetValuesRef.current, [ex.id]: { weight, reps: r } };
     const updatedSets = [...state.sets, {
       exercise_id: ex.id, set_num: state.set_num, weight, reps: r,
-      target_reps: suggestion.target_reps,
+      target_reps: null, feel: rating,
       timestamp: new Date().toISOString(), skipped: false,
     }];
     const newState = advance({ ...state, sets: updatedSets });
@@ -674,12 +741,12 @@ function AppInner() {
     await saveState(newState);
     setState(newState);
 
-    const nextEx = currentExercise(newState);
-    const nextSug = suggestNext(nextEx.id, historyForDay(history, state.day, nextEx.id));
-    const lastVals = lastSetValuesRef.current[nextEx.id];
-    setSuggestion(nextSug);
-    setInputWeight(lastVals ? String(lastVals.weight) : String(nextSug.weight));
-    setInputReps(lastVals ? String(lastVals.reps) : '');
+    const nextExercise = currentExercise(newState);
+    if (!nextExercise) {
+      setStep('WEIGHT');
+      return;
+    }
+    prefillInputs(nextExercise);
 
     const secs = getRestSeconds(state);
     restEndTimeRef.current = Date.now() + secs * 1000;
@@ -698,7 +765,9 @@ function AppInner() {
     fade(() => setStep('REST'));
   }
 
-  async function skipExercise() {
+  // `confirmed` is set once the user agrees to end the workout. Skipping the
+  // last exercise finishes the session, which is easy to hit by mistake.
+  async function skipExercise(confirmed = false) {
     const ex = currentExercise(state);
     const block = currentBlock(state);
 
@@ -723,6 +792,18 @@ function AppInner() {
       s = { ...cursor, sets };
     }
 
+    if (isComplete(s) && !confirmed) {
+      Alert.alert(
+        'Skip the last exercise and end the workout?',
+        undefined,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'End workout', style: 'destructive', onPress: () => runWorkoutAction(() => skipExercise(true)) },
+        ],
+      );
+      return;
+    }
+
     if (isComplete(s)) {
       glog('session', 'completed via skipExercise');
       const session = await finishSession(s);
@@ -737,12 +818,15 @@ function AppInner() {
 
     await saveState(s);
     setState(s);
-    const nextEx = currentExercise(s);
-    const nextSug = suggestNext(nextEx.id, historyForDay(history, state.day, nextEx.id));
-    const last = lastSetValuesRef.current[nextEx.id];
-    setSuggestion(nextSug);
-    setInputWeight(last ? String(last.weight) : String(nextSug.weight));
-    setInputReps(last ? String(last.reps) : '');
+    const nextExercise = currentExercise(s);
+    if (nextExercise) prefillInputs(nextExercise);
+    else {
+      setRestSecsLeft(0);
+      setShowExplosion(false);
+      setStep('WEIGHT');
+      await cancelAllPendingBells();
+      await dismissBellFromDrawer();
+    }
     setStep('WEIGHT');
   }
 
@@ -755,6 +839,18 @@ function AppInner() {
     setSummary(summarizeSession(session));
     setScreen('summary');
     endLogSession();
+  }
+
+  function confirmEndSession() {
+    const setsLeft = waitingExercises(state).reduce((total, item) => total + item.remaining, 0);
+    if (!setsLeft) {
+      runWorkoutAction(endSessionEarly);
+      return;
+    }
+    Alert.alert('Finish workout?', `${setsLeft} waiting ${setsLeft === 1 ? 'set will' : 'sets will'} be left unlogged.`, [
+      { text: 'Keep training', style: 'cancel' },
+      { text: 'Finish workout', style: 'destructive', onPress: () => runWorkoutAction(endSessionEarly) },
+    ]);
   }
 
   async function handleSyncToSheets() {
@@ -813,10 +909,28 @@ function AppInner() {
   // ── Workout screen ──
   const ex = currentExercise(state);
   const block = currentBlock(state);
-  if (!ex || !block) return null;
-  const bodyweight = ex.bodyweight === true;
   const completedSets = state.sets.filter(s => !s.skipped).length;
   const progress = Math.min(completedSets / TOTAL_SETS, 1);
+  const waiting = waitingExercises(state);
+  if (!ex || !block) {
+    return (
+      <View style={[styles.safe, { paddingTop: topInset }]}>
+        <StatusBar barStyle="dark-content" backgroundColor={C.bg} translucent={false} />
+        <ScrollView contentContainerStyle={styles.workoutContainer}>
+          <Text style={styles.summaryTitle}>Exercises waiting</Text>
+          <WaitingExerciseRows items={waiting} onResume={onResumeWaiting} />
+          <TouchableOpacity style={styles.primaryBtn} onPress={confirmEndSession}>
+            <Text style={styles.primaryBtnText}>Finish workout</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </View>
+    );
+  }
+  const bodyweight = ex.bodyweight === true;
+  const setup = nextSetSetup(ex, lastSetValuesRef.current[ex.id]);
+  const returnBlock = state.return_cursor && blocksForDay(state.day)[state.return_cursor.block_idx];
+  const ratingHistory = recentRatingsForExercise(history, state, ex.id);
+  const hasRatings = ratingHistory.A.length > 0 || ratingHistory.B.length > 0;
 
   return (
     <View style={[styles.safe, { paddingTop: topInset }]}>
@@ -838,14 +952,53 @@ function AppInner() {
 
           {block.type === 'superset' && (
             <View style={styles.supersetRow}>
-              {block.exercises.map(e => (
-                <View key={e.id} style={[styles.supersetPill, e.id === ex.id && styles.supersetPillActive]}>
-                  <Text style={[styles.supersetPillText, e.id === ex.id && styles.supersetPillTextActive]} numberOfLines={1}>
-                    {e.name}
-                  </Text>
-                </View>
-              ))}
+              {block.exercises.map(e => {
+                const nextSet = nextSetForExercise(state, e.id);
+                const active = e.id === ex.id;
+                const disabled = step !== 'WEIGHT' || active || nextSet === null;
+                return (
+                  <TouchableOpacity
+                    key={e.id}
+                    style={[styles.supersetPill, active && styles.supersetPillActive, nextSet === null && styles.supersetPillDone]}
+                    onPress={() => runWorkoutAction(() => handleSwitchExercise(e.id))}
+                    disabled={disabled}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active, disabled }}
+                    accessibilityLabel={`${e.name}, ${nextSet === null ? 'done' : `set ${nextSet} of ${e.sets}`}`}
+                  >
+                    <Text style={[styles.supersetPillText, active && styles.supersetPillTextActive]} numberOfLines={1}>
+                      {e.name}
+                    </Text>
+                    <Text style={[styles.supersetPillSet, active && styles.supersetPillSetActive]}>
+                      {nextSet === null ? 'Done' : `Set ${nextSet}/${e.sets}`}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
+          )}
+
+          {state.return_cursor ? (
+            <TouchableOpacity
+              accessibilityRole="button"
+              style={[styles.secondaryBtn, styles.undoBtn, styles.queueAction]}
+              onPress={() => runWorkoutAction(() => moveWorkoutCursor(returnFromWaitingExercise(state)))}
+            >
+              <Text style={styles.undoBtnText}>← Back to {returnBlock?.name ?? 'waiting exercises'}</Text>
+            </TouchableOpacity>
+          ) : (
+            <>
+              {canDeferExercise(state) && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  style={[styles.secondaryBtn, styles.undoBtn, styles.queueAction]}
+                  onPress={() => runWorkoutAction(() => moveWorkoutCursor(deferExercise(state)))}
+                >
+                  <Text style={styles.undoBtnText}>Come back later →</Text>
+                </TouchableOpacity>
+              )}
+              <WaitingExerciseRows items={waiting} onResume={onResumeWaiting} />
+            </>
           )}
 
           <Animated.View style={{ opacity: fadeAnim }}>
@@ -853,21 +1006,54 @@ function AppInner() {
             <Text style={styles.exerciseName}>{ex.name}</Text>
             {bodyweight && <Text style={styles.bodyweightNote}>Bodyweight exercise</Text>}
 
-            {suggestion && (
-              <View style={styles.infoCard}>
-                <Text style={styles.infoMuted}>{suggestion.last_summary}</Text>
-                <Text style={[styles.infoNote, suggestion.is_pr && { color: C.pr }]}>
-                  {suggestion.is_pr ? '🏆 ' : ''}{suggestion.note}
-                </Text>
+            {hasRatings && (
+              <View style={styles.ratingHistoryCard}>
+                <Text style={styles.ratingHistoryTitle}>How it felt recently</Text>
+                {['A', 'B'].map(day => (
+                  <View key={day} style={styles.ratingHistoryRow}>
+                    <Text style={styles.ratingHistoryDay}>{day}</Text>
+                    <View style={styles.ratingHistoryDots}>
+                      {ratingHistory[day].length === 0
+                        ? <Text style={styles.ratingHistoryEmpty}>No ratings yet</Text>
+                        : ratingHistory[day].map((item, index) => (
+                          <React.Fragment key={`${day}-${index}`}>
+                            {item.changed && <View style={styles.ratingHistoryDivider} />}
+                            <View
+                              accessible
+                              accessibilityLabel={`${day}, ${index + 1} of ${ratingHistory[day].length}: ${item.feel}, ${item.reps} reps, ${item.weight} kilograms`}
+                              style={[styles.dot, { backgroundColor: RATING_DOT_COLORS[item.feel] }]}
+                            />
+                          </React.Fragment>
+                        ))}
+                    </View>
+                    <View
+                      style={styles.ratingHistoryArrow}
+                      accessible={state.day === day}
+                      accessibilityLabel={state.day === day ? `Current workout order: ${day}` : undefined}
+                    >
+                      {state.day === day && <>
+                        <View style={styles.ratingHistoryArrowShaft} />
+                        <View style={styles.ratingHistoryArrowHeadTop} />
+                        <View style={styles.ratingHistoryArrowHeadBottom} />
+                      </>}
+                    </View>
+                  </View>
+                ))}
               </View>
             )}
 
             {step === 'REST' && (
-              <ParticleTimer
-                totalSecs={restTotal}
-                secsLeft={restSecsLeft}
-                onSkip={() => { cancelAllPendingBells(); setRestSecsLeft(0); setStep('WEIGHT'); }}
-              />
+              <>
+                <View style={styles.restSetup}>
+                  <Text style={styles.restSetupLabel}>Next set</Text>
+                  <Text style={[styles.restSetupLabel, styles.restSetupLoad]}>{setup.loadLabel}</Text>
+                </View>
+                <ParticleTimer
+                  totalSecs={restTotal}
+                  secsLeft={restSecsLeft}
+                  onSkip={() => { cancelAllPendingBells(); setRestSecsLeft(0); setStep('WEIGHT'); }}
+                />
+              </>
             )}
 
             {step === 'WEIGHT' && (
@@ -876,13 +1062,12 @@ function AppInner() {
                   {!bodyweight && (
                     <View style={styles.inputCol}>
                       <Text style={styles.question}>Weight</Text>
-                      <Text style={styles.unit}>kg / dumbbell</Text>
+                      <Text style={styles.unit}>{setup.unit}</Text>
                       <PlusMinusInput
                         value={inputWeight}
                         onChange={setInputWeight}
                         step={ex.weight_increment || 1}
-                        placeholder={suggestion ? String(suggestion.weight) : '0'}
-                        autoFocus
+                        placeholder={String(ex.starting_weight ?? 0)}
                         compact
                       />
                     </View>
@@ -894,13 +1079,33 @@ function AppInner() {
                       value={inputReps}
                       onChange={setInputReps}
                       step={1}
-                      placeholder={suggestion ? String(suggestion.target_reps) : '0'}
-                      autoFocus={bodyweight}
+                      placeholder="0"
                       compact
                     />
                   </View>
                 </View>
-                <TouchableOpacity style={styles.primaryBtn} onPress={logSet}>
+                <Text style={styles.feelLabel}>How did it feel?</Text>
+                <View style={styles.feelRow}>
+                  {FEELS.map(f => (
+                    <TouchableOpacity
+                      key={f.id}
+                      style={[styles.feelBtn, feel === f.id && { borderColor: f.color, backgroundColor: f.tint }]}
+                      onPress={() => { setFeel(f.id); setFeelRequired(false); }}
+                      accessibilityRole="button"
+                      accessibilityLabel={f.label}
+                      accessibilityState={{ selected: feel === f.id }}
+                    >
+                      <View style={[styles.feelBtnDot, { backgroundColor: RATING_DOT_COLORS[f.id] }]} />
+                      <Text style={[styles.feelBtnText, feel === f.id && { color: f.color }]}>{f.label}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                {feelRequired && (
+                  <Text style={styles.feelRequired} accessibilityLiveRegion="polite">
+                    Rating required — choose Easy, OK, or Hard.
+                  </Text>
+                )}
+                <TouchableOpacity style={styles.primaryBtn} onPress={() => runWorkoutAction(logSet)}>
                   <Text style={styles.primaryBtnText}>Log set ✓</Text>
                 </TouchableOpacity>
               </View>
@@ -908,14 +1113,14 @@ function AppInner() {
           </Animated.View>
 
           <View style={styles.secondaryRow}>
-            <TouchableOpacity onPress={skipExercise} style={styles.secondaryBtn}>
+            <TouchableOpacity onPress={() => runWorkoutAction(skipExercise)} style={styles.secondaryBtn}>
               <Text style={styles.secondaryBtnText}>Skip exercise</Text>
             </TouchableOpacity>
             {canUndo
-              ? <TouchableOpacity onPress={undoLastSet} style={[styles.secondaryBtn, styles.undoBtn]}>
+              ? <TouchableOpacity onPress={() => runWorkoutAction(undoLastSet)} style={[styles.secondaryBtn, styles.undoBtn]}>
                   <Text style={styles.undoBtnText}>↩ Undo set</Text>
                 </TouchableOpacity>
-              : <TouchableOpacity onPress={endSessionEarly} style={styles.secondaryBtn}>
+              : <TouchableOpacity onPress={confirmEndSession} style={styles.secondaryBtn}>
                   <Text style={styles.secondaryBtnText}>End session</Text>
                 </TouchableOpacity>
             }
@@ -939,6 +1144,27 @@ export default function App() {
 }
 
 // ─── HomeScreen ───────────────────────────────────────────────────────────────
+function WaitingExerciseRows({ items, onResume }) {
+  return items.map(({ exercise, remaining }) => {
+    const setsLeft = `${remaining} ${remaining === 1 ? 'set' : 'sets'} left`;
+    return (
+      <TouchableOpacity
+        key={exercise.id}
+        accessibilityRole="button"
+        accessibilityLabel={`Resume ${exercise.name}, ${setsLeft}`}
+        style={styles.waitingRow}
+        onPress={() => onResume(exercise.id)}
+      >
+        <View style={styles.waitingCopy}>
+          <Text style={styles.undoBtnText}>Waiting · {exercise.name}</Text>
+          <Text style={styles.waitingDetail}>{setsLeft}</Text>
+        </View>
+        <Text style={styles.undoBtnText} importantForAccessibility="no">→</Text>
+      </TouchableOpacity>
+    );
+  });
+}
+
 function HomeScreen({ history, day, onSwitchDay, onStart, onSync, syncing, lastSyncTime }) {
   const topInset = useTopInset();
   const last = history.length > 0 ? history[history.length - 1] : null;
@@ -1058,15 +1284,6 @@ function SummaryScreen({ summary, onDone, onSync, syncing }) {
           ))}
         </View>
 
-        {summary.prs.length > 0 && (
-          <View style={[styles.summaryCard, { borderColor: C.pr, borderWidth: 1.5 }]}>
-            <Text style={[styles.summaryCardTitle, { color: C.pr }]}>🏆 PRs — add weight next time</Text>
-            {summary.prs.map((p, i) => (
-              <Text key={i} style={styles.summaryRow}>• {p}</Text>
-            ))}
-          </View>
-        )}
-
         <TouchableOpacity style={styles.syncBtn} onPress={onSync} disabled={syncing}>
           {syncing
             ? <ActivityIndicator color={C.accent} />
@@ -1125,6 +1342,10 @@ const styles = StyleSheet.create({
   dotHit: { backgroundColor: C.accent },
   dotsLabel: { fontSize: 12, color: C.muted, letterSpacing: 0.5 },
 
+  // Summary screen sync button. These two styles were referenced but never
+  // defined, so the text sat directly on top of "Done".
+  syncBtn: { paddingVertical: 14, alignItems: 'center', marginBottom: 16 },
+  syncBtnText: { color: C.accent, fontSize: 15, fontWeight: '600' },
   syncBtnSmall: { paddingVertical: 8, paddingHorizontal: 14 },
   syncBtnSmallText: { color: C.muted, fontSize: 13, fontWeight: '500' },
   syncStatus: { fontSize: 11, color: C.muted, textAlign: 'center', marginTop: 2 },
@@ -1145,17 +1366,37 @@ const styles = StyleSheet.create({
     paddingVertical: 6, paddingHorizontal: 10, alignItems: 'center', backgroundColor: C.card,
   },
   supersetPillActive: { backgroundColor: C.primary, borderColor: C.primary },
+  supersetPillDone: { opacity: 0.55 },
   supersetPillText: { fontSize: 11, color: C.muted, fontWeight: '500', textAlign: 'center' },
   supersetPillTextActive: { color: '#FFF', fontWeight: '700' },
+  supersetPillSet: { fontSize: 10, color: C.muted, marginTop: 2 },
+  supersetPillSetActive: { color: '#DDD' },
   exerciseIcon: { width: 60, height: 60, alignSelf: 'center', marginBottom: 4, borderRadius: 10 },
   exerciseName: { fontSize: 24, fontWeight: '800', color: C.primary, marginBottom: 4, lineHeight: 28, textAlign: 'center' },
   bodyweightNote: { fontSize: 13, color: C.muted, textAlign: 'center', marginBottom: 8 },
-  infoCard: {
+  ratingHistoryCard: {
     backgroundColor: C.card, borderRadius: 12, padding: 12,
     marginBottom: 10, borderWidth: 1, borderColor: C.border,
   },
-  infoMuted: { fontSize: 13, color: C.muted, marginBottom: 2 },
-  infoNote: { fontSize: 14, color: C.primary, fontWeight: '500' },
+  ratingHistoryTitle: { fontSize: 14, color: C.primary, fontWeight: '600', marginBottom: 6 },
+  ratingHistoryRow: { flexDirection: 'row', alignItems: 'center', minHeight: 34, gap: 10 },
+  ratingHistoryDay: { width: 15, color: C.primary, fontSize: 14, fontWeight: '700' },
+  ratingHistoryDots: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  ratingHistoryDivider: { width: 2, height: 20, borderRadius: 1, backgroundColor: C.muted },
+  ratingHistoryArrow: { width: 24, height: 24, justifyContent: 'center', alignItems: 'center' },
+  ratingHistoryArrowShaft: { position: 'absolute', left: 5, top: 11, width: 16, height: 2, backgroundColor: C.accent },
+  ratingHistoryArrowHeadTop: { position: 'absolute', left: 4, top: 8, width: 8, height: 2, backgroundColor: C.accent, transform: [{ rotate: '-45deg' }] },
+  ratingHistoryArrowHeadBottom: { position: 'absolute', left: 4, top: 14, width: 8, height: 2, backgroundColor: C.accent, transform: [{ rotate: '45deg' }] },
+  ratingHistoryEmpty: { fontSize: 11, color: C.muted },
+  feelLabel: { fontSize: 14, fontWeight: '600', color: C.primary, marginTop: 4, marginBottom: 6 },
+  feelRow: { flexDirection: 'row', gap: 8 },
+  feelBtn: {
+    flex: 1, borderRadius: 10, borderWidth: 1.5, borderColor: C.border,
+    paddingVertical: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+  },
+  feelBtnDot: { width: 14, height: 14, borderRadius: 7, marginRight: 6 },
+  feelBtnText: { fontSize: 14, fontWeight: '600', color: C.muted },
+  feelRequired: { marginTop: 8, fontSize: 13, fontWeight: '600', color: '#D0342C' },
   inputCard: {
     backgroundColor: C.card, borderRadius: 14, padding: 14,
     marginBottom: 10, borderWidth: 1, borderColor: C.border,
@@ -1183,6 +1424,21 @@ const styles = StyleSheet.create({
   secondaryBtnText: { color: C.muted, fontSize: 14 },
   undoBtn: { borderColor: C.accent },
   undoBtnText: { color: C.accent, fontSize: 14, fontWeight: '600' },
+  queueAction: { flex: 0, minHeight: 44, justifyContent: 'center', marginBottom: 8 },
+  waitingRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44,
+    backgroundColor: C.accent + '18', borderWidth: 1, borderColor: C.accent,
+    borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7, marginBottom: 8,
+  },
+  waitingCopy: { flex: 1 },
+  waitingDetail: { color: '#666', fontSize: 12, marginTop: 2 },
+  restSetup: {
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
+    gap: 4, backgroundColor: C.accent + '18', borderRadius: 8,
+    paddingHorizontal: 10, paddingVertical: 7, marginBottom: 8,
+  },
+  restSetupLabel: { color: '#225F9F', fontSize: 13 },
+  restSetupLoad: { fontSize: 15, fontWeight: '700' },
 
   summaryContainer: { padding: 24, paddingBottom: 48 },
   summaryTitle: { fontSize: 28, fontWeight: '700', color: C.primary, marginBottom: 4 },
@@ -1191,6 +1447,5 @@ const styles = StyleSheet.create({
     backgroundColor: C.card, borderRadius: 12, padding: 16,
     marginBottom: 16, borderWidth: 1, borderColor: C.border,
   },
-  summaryCardTitle: { fontSize: 14, fontWeight: '700', marginBottom: 8 },
   summaryRow: { fontSize: 14, color: C.primary, lineHeight: 24 },
 });

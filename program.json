@@ -3,7 +3,7 @@
   "name": "Example program (Sep 2026, 2 days/week)",
   "weight_unit_note": "All weights are PER DUMBBELL (kg). For assisted exercises, weight = how much help the machine gives.",
   "days_note": "Both days use the same blocks and set counts; only the order differs. Day A trains upper body first, Day B trains legs first so the upper body is fresher for Friday's surf class. src/trainingDay.js picks the day.",
-  "superset_note": "In a superset the exercise with more sets goes first, so advance() never schedules the same exercise twice in a row.",
+  "superset_note": "Supersets alternate exercises by default. After a manual switch, consecutive sets of one exercise use the block's normal rest time.",
   "days": [
     {
       "id": "A",
@@ -22,7 +22,6 @@
       "name": "Push/Pull",
       "type": "superset",
       "rest_between_exercises_sec": 45,
-      "rest_before_same_exercise_sec": 120,
       "exercises": [
         {
           "id": "assisted_pullups",
@@ -49,7 +48,6 @@
       "name": "Chest/Shoulders",
       "type": "superset",
       "rest_between_exercises_sec": 30,
-      "rest_before_same_exercise_sec": 120,
       "exercises": [
         {
           "id": "lateral_raises",
@@ -76,7 +74,6 @@
       "name": "Biceps/Abs",
       "type": "superset",
       "rest_between_exercises_sec": 30,
-      "rest_before_same_exercise_sec": 120,
       "exercises": [
         {
           "id": "hammer_curls",
@@ -105,6 +102,16 @@
       "type": "solo",
       "rest_between_sets_sec": 90,
       "exercises": [
+        {
+          "id": "hack_squat",
+          "name": "Hack Squat (machine)",
+          "sets": 3,
+          "rep_range": [4, 8],
+          "weight_increment": 0,
+          "starting_weight": 0,
+          "assist_mode": false,
+          "bodyweight": true
+        },
         {
           "id": "walking_lunges",
           "name": "Walking Lunges",
