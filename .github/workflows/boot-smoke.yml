@@ -1,0 +1,126 @@
+# Boot smoke on a standard 2-core GitHub-hosted runner. Does not publish an
+# EAS update. Cache stays well under the 10 GB GitHub Free limit (one API 37.0
+# system image, one NDK, Gradle caches). Failure artifacts are a short log
+# tail and one screenshot, kept 3 days.
+name: Boot smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/**"
+      - "App.js"
+      - "index.js"
+      - "android/**"
+      - "modules/**"
+      - "plugins/**"
+      - "package.json"
+      - "package-lock.json"
+      - "app.json"
+      - "scripts/boot-smoke.sh"
+      - "scripts/ci-assemble-debug.sh"
+      - "scripts/ci-boot-smoke.sh"
+      - ".github/workflows/boot-smoke.yml"
+
+concurrency:
+  group: boot-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  boot-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ANDROID_HOME: ${{ github.workspace }}/.android-sdk
+      ANDROID_SDK_ROOT: ${{ github.workspace }}/.android-sdk
+      EXPO_NO_TELEMETRY: "1"
+      ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Enable KVM
+        run: |
+          # ubuntu-latest exposes /dev/kvm, but the runner user cannot write it
+          # until the mode is opened. udevadm --name-match=kvm exits 1 here.
+          if [ ! -e /dev/kvm ]; then
+            echo "/dev/kvm is missing; this runner cannot hardware-accelerate the emulator"
+            ls -l /dev/kvm || true
+            exit 1
+          fi
+          sudo chmod 666 /dev/kvm
+          ls -l /dev/kvm
+          test -r /dev/kvm -a -w /dev/kvm
+
+      - name: Cache Gradle and the Android SDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ${{ github.workspace }}/.android-sdk
+          key: boot-smoke-${{ runner.os }}-api37.0-ndk27.1-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            boot-smoke-${{ runner.os }}-api37.0-ndk27.1-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Assemble debug APK
+        run: bash scripts/ci-assemble-debug.sh
+
+      # ubuntu-latest already carries a full Android SDK, and this job installs
+      # a second one. The API 37 emulator refuses to start unless several GB
+      # are free. Keep the APK and drop the rest of the compile output.
+      - name: Free disk for the emulator
+        run: |
+          df -h /
+          apk="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$apk"
+          cp "$apk" /tmp/app-debug.apk
+          find android -type d -name build -prune -exec rm -rf {} +
+          mkdir -p android/app/build/outputs/apk/debug
+          cp /tmp/app-debug.apk android/app/build/outputs/apk/debug/app-debug.apk
+          sudo rm -rf /usr/local/lib/android/sdk
+          df -h /
+
+      - name: Boot smoke on API 37
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: "36"
+          system-image-api-level: "37.0"
+          target: google_apis
+          arch: x86_64
+          avd-name: boot_smoke
+          cores: "2"
+          ram-size: 2048M
+          heap-size: 256M
+          disk-size: 2048M
+          force-avd-creation: "true"
+          emulator-boot-timeout: "420"
+          ndk: 27.1.12297006
+          channel: stable
+          disable-animations: "true"
+          script: bash scripts/ci-boot-smoke.sh
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-smoke-failure
+          path: boot-smoke-artifacts
+          retention-days: 3
+          if-no-files-found: ignore
+          compression-level: 9

@@ -11,7 +11,6 @@
   },
   "jest": {
     "preset": "jest-expo",
-    "setupFiles": ["<rootDir>/jest.setup.js"],
     "transformIgnorePatterns": [
       "node_modules/(?!((jest-)?react-native|@react-native(-community)?|expo(nent)?|@expo(nent)?/.*|@expo-google-fonts/.*|react-navigation|@react-navigation/.*|@unimodules/.*|unimodules|sentry-expo|native-base|react-native-svg))"
     ]
@@ -33,6 +32,20 @@
     "react-native-svg-transformer": "^1.5.3"
   },
   "private": true,
+  "expo": {
+    "install": {
+      "exclude": [
+        "expo",
+        "expo-updates",
+        "jest-expo"
+      ]
+    },
+    "doctor": {
+      "reactNativeDirectoryCheck": {
+        "listUnknownPackages": false
+      }
+    }
+  },
   "devDependencies": {
     "jest": "^29.7.0",
     "jest-expo": "~54.0.0",

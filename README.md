@@ -65,7 +65,7 @@ Both days use the same four blocks and 29 sets. Only the order changes. The full
 
 The app picks the day by itself. The first workout of the week follows the weekday (Mon–Wed = A, Thu–Sun = B) and the next one gets the other day. A pill on the home screen lets me switch.
 
-I can switch between exercises in a superset. If the equipment is busy, I tap **Come back later** and the app saves my place. The rest screen and notification show the load for the next set. I can log and rate sets in the app or use the notification to log with the values already on the set screen.
+I can switch between exercises in a superset. If the equipment is busy, I tap **Come back later** on any exercise that still has sets and the app saves my place. If another exercise in today's plan has not started, a picker can swap it into that slot. Just come back later leaves the plan unchanged. The rest screen and notification show the load for the next set. I can log and rate sets in the app or use the notification to log with the values already on the set screen.
 
 ---
 
@@ -86,6 +86,12 @@ I can switch between exercises in a superset. If the equipment is busy, I tap **
 | Sep 1–10 | 5 workouts, each one clean continuous session. Bell timing confirmed. |
 | Sep 15 | **Day A/B program.** Down from 3 to 2 lifting days a week with more sets per session, built around Friday surf. |
 | Sep 25 | Pushed to GitHub as a private repo. |
+| Oct 26 | The exercise pills are now tappable during a superset. If equipment is occupied, switch to the other exercise and keep logging its sets. Each exercise keeps its own next set, so you can return later without skipping. |
+| Nov 9 | Fixed missing Easy and OK labels in the set feedback buttons on Android. The colored dots and labels now render separately. |
+| Nov 9 | Repeating an exercise after a manual switch now uses the superset's normal rest timer: 45 seconds for Push/Pull and 30 seconds for the other supersets. |
+| Nov 22 | GitHub Actions runs the unit tests and an API 37 boot-smoke check. That job does not publish an update. |
+| Dec 4 | Come back later works on any unfinished exercise. A picker can swap in another exercise that has not started yet. |
+| Dec 6 | The rest countdown no longer sticks at 0 after Come back later. The extra set badge was removed from the workout header. |
 
 ### Lessons that cost weeks
 
@@ -98,9 +104,9 @@ I can switch between exercises in a superset. If the equipment is busy, I tap **
 
 ## Open items
 
-- **Weight progression is manual.** The app shows my last weight. I decide when to add more.
+- **Set ratings (Oct 2026).** Every logged set requires 🟢 Easy / 🟡 OK / 🔴 Hard. Tapping "Log set" without a rating shows a reminder and keeps the set open. In the notification, the buttons "🟢 Log", "🟡 Log" and "🔴 Log" log the set with that rating. The rating is saved on the set and synced to column J ("Feel") of the Workouts sheet. On the exercise screen, the latest ten rated sets for each workout order appear as small dots in separate A/B rows. A line marks a change in reps or weight, and a centered arrow marks today's order. The old "Last" card was removed; input prefill and the notification still show the last values done. The "add weight" suggestion and PRs remain removed. The deployed backup endpoint does not return ratings or workout order, so this visual history cannot be restored after a reinstall yet.
 - **Final-set button** is fixed but still hasn't been confirmed in a real workout.
-- **Duplicate rows in the Workouts sheet.** Sessions since Aug 22 were uploaded 2 to 4 times, probably from overlapping syncs. Fix: make sync run one at a time and merge before writing.
+- **Duplicate rows already in the Workouts sheet** (sessions since Aug 22, uploaded 2 to 4 times) stay until deleted by hand. New syncs run one at a time and will not post a workout that was already sent.
 - **11 fake test rows** dated 13/08/2026 at the bottom of the Workouts sheet need deleting by hand.
 - YouTube Music pauses for about 3 seconds during the bell instead of lowering its volume. That's YouTube's own behaviour and probably can't be fixed. Spotify is fine.
 
@@ -114,9 +120,10 @@ React Native with Expo, built for Android through EAS. JavaScript-only changes s
 
 ## Run it yourself
 
-1. Run `npm install`.
-2. Put your own Expo account and EAS project ID in `app.json`. Use the same project ID in `updates.url`.
-3. For an optional workout backup, put your spreadsheet ID in `sheets-script.gs` and deploy it as an Apps Script web app. Create a local `.env` file with `EXPO_PUBLIC_SHEETS_WEBHOOK` set to the web app URL. If you have a separate webhook for diagnostic logs, set `EXPO_PUBLIC_LOGS_WEBHOOK` there too.
-4. Run `npm test`, then build with `npx eas-cli build -p android --profile preview`.
+1. `npm install`
+2. `npm test`
+3. `app.json` has placeholder Expo owner and project id (`your-expo-account`, `your-eas-project-id`). Replace them with your own. The Android application id stays `com.ashuky.gymcoachapp`.
+4. Optional sheet backup: put your spreadsheet id in `sheets-script.gs` (it ships as `YOUR.SPREADSHEET.ID`), and replace the placeholder web app URL in `src/storage.js` and `src/logger.js`.
+5. `npx expo start`
 
 Built with Claude Code.

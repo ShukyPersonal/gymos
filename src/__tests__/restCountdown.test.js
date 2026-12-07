@@ -6,12 +6,11 @@
 // The bell must also fire on the real deadline, not on the displayed second,
 // or it rings early (every lateBy_ms in the logs was negative).
 
-// Mirrors the computation in App.js's rest tick.
-function displayedSeconds(remainingMs) {
-  return Math.max(0, Math.floor(remainingMs / 1000));
-}
+// App.js ticks through restTimer.js. A late tick (background resume) uses the
+// same comparison: the bell follows the real deadline, not the floored second.
+const { displayedSeconds, tickRest } = require('../restTimer');
 function shouldFireBell(remainingMs) {
-  return remainingMs <= 0;
+  return tickRest({ restEndTime: remainingMs, endLatched: false, now: 0 }).complete;
 }
 // What Android's chronometer shows for the same instant.
 function androidChronometer(remainingMs) {
