@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Boot-smoke gate — run BEFORE every `eas update` / `eas build`.
+# Boot-smoke gate — required before every `eas update` / `eas build`.
+#
+# GitHub Actions runs this on an API 37 emulator (see .github/workflows/boot-smoke.yml).
+# Publish an OTA only after that check is green. This script does not publish one.
 #
 # Why this exists: on 2026-07-30 an OTA that passed 61 unit tests hung the app
 # on the "Loading…" screen for three days. Unit tests asserted against a mock
@@ -14,7 +17,9 @@ AVD="${1:-gymos_api36}"
 PKG="com.ashuky.gymcoachapp"
 ACTIVITY="$PKG/.MainActivity"
 APK="android/app/build/outputs/apk/debug/app-debug.apk"
-BOOT_TIMEOUT=45   # seconds the app gets to reach a real screen
+# 45s is enough on a warm local emulator. CI's API 37 image spends most of
+# that evaluating the bundle, so the workflow raises this.
+BOOT_TIMEOUT="${BOOT_TIMEOUT:-45}"
 
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}"
 export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"

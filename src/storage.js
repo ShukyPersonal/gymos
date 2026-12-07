@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { buildSyncPayload } from './sheetSync';
 
 const HISTORY_KEY = 'gym_history';
 const STATE_KEY = 'gym_state';
@@ -6,7 +7,33 @@ const SYNCED_KEY = 'gym_synced_dates';
 const LAST_SYNC_KEY = 'gym_last_sync';
 
 export const RETRY_BACKOFF_MS = 1500;
-export const SHEETS_WEBHOOK = process.env.EXPO_PUBLIC_SHEETS_WEBHOOK || '';
+export const SHEETS_WEBHOOK = 'https://example.com/apps-script';
+
+// syncToSheets and restoreHistoryIfEmpty both read-modify-write gym_synced_dates,
+// and syncToSheets is fired from launch, from the end of a workout, and from
+// the manual Sync button without waiting. One chain so a second call cannot
+// post a workout the first call is already sending, and cannot overwrite the
+// synced set the other call just saved. claimedSessionIds is the per-workout
+// guard for this process: a workout is claimed before the request, so a later
+// call will not send it again even if the synced list has not been written yet.
+let storageOpChain = Promise.resolve();
+const claimedSessionIds = new Set();
+
+function enqueueStorageOp(task) {
+  const run = storageOpChain.then(() => task());
+  storageOpChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+export function _resetForTests() {
+  storageOpChain = Promise.resolve();
+  claimedSessionIds.clear();
+}
+
+async function readSyncedDates() {
+  const raw = await AsyncStorage.getItem(SYNCED_KEY);
+  return new Set(raw ? JSON.parse(raw) : []);
+}
 
 export async function loadHistory() {
   try {
@@ -80,6 +107,10 @@ function dayKey(isoDate) {
 }
 
 export async function restoreHistoryIfEmpty() {
+  return enqueueStorageOp(restoreHistoryBody);
+}
+
+async function restoreHistoryBody() {
   const local = await loadHistory();
   const remote = await fetchHistoryFromSheets();
   if (remote == null) return { restored: 0, reason: 'fetch_failed', local: local.length };
@@ -96,9 +127,9 @@ export async function restoreHistoryIfEmpty() {
   await saveHistory(merged);
 
   // Treat the restored sessions as already-synced so syncToSheets doesn't
-  // try to re-upload them as duplicates. Preserve any existing synced dates.
-  const existingSyncedRaw = await AsyncStorage.getItem(SYNCED_KEY);
-  const syncedSet = new Set(existingSyncedRaw ? JSON.parse(existingSyncedRaw) : []);
+  // try to re-upload them as duplicates. Re-read so a sync that finished
+  // while this restore was fetching is not dropped.
+  const syncedSet = await readSyncedDates();
   for (const s of missing) syncedSet.add(s.date);
   await AsyncStorage.setItem(SYNCED_KEY, JSON.stringify([...syncedSet]));
 
@@ -115,44 +146,53 @@ export async function loadLastSyncTime() {
 }
 
 export async function syncToSheets(history) {
-  const syncedRaw = await AsyncStorage.getItem(SYNCED_KEY);
-  const synced = syncedRaw ? JSON.parse(syncedRaw) : [];
+  const snapshot = Array.isArray(history) ? history.slice() : [];
+  return enqueueStorageOp(() => syncBody(snapshot));
+}
 
-  const newSessions = history.filter(s => !synced.includes(s.date));
-  if (newSessions.length === 0) return { status: 'already_synced' };
-
-  const rows = [];
-  for (const session of newSessions) {
-    const date = new Date(session.date).toLocaleDateString('en-GB');
-    for (const set of session.sets) {
-      rows.push([
-        date,
-        set.exercise_id,
-        set.set_num,
-        set.weight ?? '',
-        set.reps ?? '',
-        set.target_reps ?? '',
-        // Targets were removed (Oct 2026) — new sets have none, so blank.
-        set.target_reps == null ? '' : (set.reps >= set.target_reps ? 'Yes' : 'No'),
-        set.skipped ? 'Yes' : 'No',
-        // Column I: training day. The Apps Script appends rows as given.
-        session.day ?? '',
-        // Column J: how the set felt — easy / ok / hard, blank when not rated.
-        set.feel ?? '',
-      ]);
-    }
+async function syncBody(history) {
+  const synced = await readSyncedDates();
+  const newSessions = [];
+  const seen = new Set();
+  for (const session of history) {
+    const id = session?.date;
+    if (!id || synced.has(id) || claimedSessionIds.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    newSessions.push(session);
   }
+  if (newSessions.length === 0) return { status: 'already_synced' };
+  for (const session of newSessions) claimedSessionIds.add(session.date);
 
-  const response = await fetch(SHEETS_WEBHOOK, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ rows }),
-  });
+  try {
+    const payload = buildSyncPayload(newSessions);
+    const response = await fetch(SHEETS_WEBHOOK, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
 
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-  const newSynced = [...synced, ...newSessions.map(s => s.date)];
-  await AsyncStorage.setItem(SYNCED_KEY, JSON.stringify(newSynced));
-  await AsyncStorage.setItem(LAST_SYNC_KEY, new Date().toISOString());
-  return { status: 'ok', count: newSessions.length };
+    // The deployed script returns HTTP 200 with status "error" when the write
+    // throws. Leave the workout unclaimed so the next sync can retry it.
+    let body = null;
+    if (typeof response.json === 'function') {
+      try { body = await response.json(); } catch (_) { body = null; }
+    }
+    if (body && body.status === 'error') {
+      throw new Error(body.message || 'Sheets script error');
+    }
+
+    // Union with whatever is stored now. The synced list used to be replaced
+    // with the snapshot taken before the request, which dropped dates a
+    // restore had saved while Apps Script was slow.
+    const current = await readSyncedDates();
+    for (const session of newSessions) current.add(session.date);
+    await AsyncStorage.setItem(SYNCED_KEY, JSON.stringify([...current]));
+    await AsyncStorage.setItem(LAST_SYNC_KEY, new Date().toISOString());
+    return { status: 'ok', count: newSessions.length };
+  } catch (error) {
+    for (const session of newSessions) claimedSessionIds.delete(session.date);
+    throw error;
+  }
 }

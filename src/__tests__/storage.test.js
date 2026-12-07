@@ -13,7 +13,16 @@ const storage = require('../storage');
 beforeEach(() => {
   for (const k of Object.keys(asyncStore)) delete asyncStore[k];
   global.fetch.mockReset();
+  storage._resetForTests();
 });
+
+async function flushUntil(predicate) {
+  for (let i = 0; i < 50; i++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  throw new Error('timed out waiting for sync');
+}
 
 const sampleSessions = [
   {
@@ -182,9 +191,20 @@ describe('training day is saved and synced', () => {
       { date: '2026-09-10T05:00:00.000Z', sets: [set] },
       { date: '2026-09-17T05:00:00.000Z', day: 'B', sets: [set] },
     ]);
-    const { rows } = JSON.parse(global.fetch.mock.calls[0][1].body);
+    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+    const { rows } = body;
+    // Ten columns: that is what the deployed script appends. The id rides
+    // on sessions, which that script ignores.
     expect(rows.map(r => r.length)).toEqual([10, 10]);
     expect(rows.map(r => r[8])).toEqual(['', 'B']);
+    expect(body.sessions.map(s => s.rows.map(r => r[10]))).toEqual([
+      ['2026-09-10T05:00:00.000Z'],
+      ['2026-09-17T05:00:00.000Z'],
+    ]);
+    expect(body.sessions.map(s => s.id)).toEqual([
+      '2026-09-10T05:00:00.000Z',
+      '2026-09-17T05:00:00.000Z',
+    ]);
   });
 
   test('syncToSheets sends the set rating as a tenth column, blank when not rated', async () => {
@@ -197,5 +217,119 @@ describe('training day is saved and synced', () => {
     expect(rows.map(r => r[9])).toEqual(['easy', 'hard', '']);
     // No target any more, so "Hit Target" is blank rather than a misleading Yes/No.
     expect(rows.map(r => r[6])).toEqual(['', '', '']);
+    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(body.sessions[0].rows.every(r => r[10] === '2026-10-14T05:00:00.000Z')).toBe(true);
+  });
+});
+
+describe('syncToSheets does not write the same workout twice', () => {
+  const set = { exercise_id: 'walking_lunges', set_num: 1, weight: 10, reps: 14, target_reps: null, skipped: false };
+  const session = { date: '2026-11-22T05:00:00.000Z', day: 'A', sets: [set] };
+
+  test('the same workout twice in one history is posted once', async () => {
+    global.fetch.mockResolvedValue({ ok: true });
+    const result = await storage.syncToSheets([session, session]);
+    expect(result).toEqual({ status: 'ok', count: 1 });
+    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(body.sessions.map(s => s.id)).toEqual([session.date]);
+    expect(body.rows).toHaveLength(1);
+  });
+
+  test('a second sync after success does not post again', async () => {
+    global.fetch.mockResolvedValue({ ok: true });
+    await storage.syncToSheets([session]);
+    global.fetch.mockClear();
+    const again = await storage.syncToSheets([session]);
+    expect(again).toEqual({ status: 'already_synced' });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  test('overlapping syncs post the workout once', async () => {
+    let release;
+    global.fetch.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    const first = storage.syncToSheets([session]);
+    const second = storage.syncToSheets([session]);
+    await flushUntil(() => global.fetch.mock.calls.length === 1);
+    release({ ok: true });
+    const results = await Promise.all([first, second]);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(results.map(r => r.status).sort()).toEqual(['already_synced', 'ok']);
+    expect(JSON.parse(asyncStore['gym_synced_dates'])).toEqual([session.date]);
+  });
+
+  test('a sync queued behind another uploads only the workouts the first did not', async () => {
+    const later = { date: '2026-11-23T05:00:00.000Z', day: 'B', sets: [set] };
+    let release;
+    global.fetch.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    global.fetch.mockResolvedValue({ ok: true });
+    const first = storage.syncToSheets([session]);
+    const second = storage.syncToSheets([session, later]);
+    await flushUntil(() => global.fetch.mock.calls.length === 1);
+    release({ ok: true });
+    await Promise.all([first, second]);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    const secondBody = JSON.parse(global.fetch.mock.calls[1][1].body);
+    expect(secondBody.sessions.map(s => s.id)).toEqual([later.date]);
+  });
+
+  test('dates saved while the request is in flight are kept', async () => {
+    global.fetch.mockImplementation(async () => {
+      asyncStore['gym_synced_dates'] = JSON.stringify(['2026-06-25T12:00:00.000Z']);
+      return { ok: true };
+    });
+    await storage.syncToSheets([session]);
+    expect(JSON.parse(asyncStore['gym_synced_dates']).sort()).toEqual([
+      '2026-06-25T12:00:00.000Z',
+      session.date,
+    ]);
+  });
+
+  test('restore and sync cannot drop each others synced dates', async () => {
+    let releaseRestore;
+    global.fetch.mockImplementation((url, opts) => {
+      if (!opts?.body) {
+        return new Promise(resolve => {
+          releaseRestore = () => resolve({
+            ok: true,
+            json: async () => ({ status: 'ok', sessions: sampleSessions }),
+          });
+        });
+      }
+      return Promise.resolve({ ok: true });
+    });
+    asyncStore['gym_history'] = JSON.stringify([session]);
+    const restoreP = storage.restoreHistoryIfEmpty();
+    const syncP = storage.syncToSheets([session]);
+    await flushUntil(() => typeof releaseRestore === 'function');
+    expect(global.fetch.mock.calls.filter(call => call[1]?.body)).toHaveLength(0);
+    releaseRestore();
+    await restoreP;
+    await syncP;
+    const synced = JSON.parse(asyncStore['gym_synced_dates']);
+    expect(synced).toEqual(expect.arrayContaining([
+      '2026-06-25T12:00:00.000Z',
+      '2026-06-27T12:00:00.000Z',
+      session.date,
+    ]));
+    const posts = global.fetch.mock.calls.filter(call => call[1]?.body).map(call => JSON.parse(call[1].body));
+    expect(posts).toHaveLength(1);
+    expect(posts[0].sessions.map(s => s.id)).toEqual([session.date]);
+  });
+
+  test('a failed sync is not marked synced and the next sync still runs', async () => {
+    global.fetch.mockResolvedValueOnce({ ok: false, status: 503 });
+    await expect(storage.syncToSheets([session])).rejects.toThrow('HTTP 503');
+    expect(asyncStore['gym_synced_dates']).toBeUndefined();
+
+    global.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'error', message: 'busy' }) });
+    await expect(storage.syncToSheets([session])).rejects.toThrow('busy');
+    expect(asyncStore['gym_synced_dates']).toBeUndefined();
+
+    global.fetch.mockRejectedValueOnce(new Error('offline'));
+    await expect(storage.syncToSheets([session])).rejects.toThrow('offline');
+
+    global.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'ok', rows: 1 }) });
+    await expect(storage.syncToSheets([session])).resolves.toEqual({ status: 'ok', count: 1 });
+    expect(global.fetch).toHaveBeenCalledTimes(4);
   });
 });

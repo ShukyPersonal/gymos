@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Sanitized gymos tree has no personal values
+        run: node scripts/publish-gymos.js --check
+
+      - run: npm ci
+      - run: npm test
+
+      # expo, expo-updates and jest-expo are pinned in package.json
+      # (expo.install.exclude) so this workflow does not bump the SDK the
+      # installed app is already running. Doctor's only remaining failure is
+      # the archived @notifee/react-native package.
+      - name: expo-doctor
+        run: node scripts/expo-doctor-ci.js

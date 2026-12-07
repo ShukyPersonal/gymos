@@ -86,7 +86,7 @@ export async function startLogSession() {
   log('logger', 'log session started', { id: currentSessionId, pre_session_entries: inMemoryEntries.length });
 }
 
-export const LOGS_WEBHOOK = process.env.EXPO_PUBLIC_LOGS_WEBHOOK || '';
+export const LOGS_WEBHOOK = 'https://example.com/apps-script';
 
 async function syncSessionToSheets(session) {
   if (!LOGS_WEBHOOK) return false;

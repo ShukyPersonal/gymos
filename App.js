@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet,
   ScrollView, Animated, StatusBar, KeyboardAvoidingView,
-  Platform, Alert, ActivityIndicator, Image, Dimensions, AppState,
+  Platform, Alert, ActivityIndicator, Image, Dimensions, AppState, Modal,
 } from 'react-native';
 
 const SCREEN = Dimensions.get('window');
@@ -74,9 +74,11 @@ import {
   currentBlock, currentExercise, advance, isComplete,
   getRestSeconds, summarizeSession, totalProgramSets, findDay, blocksForDay,
   nextSetForExercise, switchExercise, waitingExercises, canDeferExercise,
-  deferExercise, resumeWaitingExercise, returnFromWaitingExercise,
+  resumeWaitingExercise, returnFromWaitingExercise,
+  beginComeBackLater, cancelSwap, swapInExercise, swapCandidates,
 } from './src/progression';
 import { nextSetSetup } from './src/setSetup';
+import { armRest, beginRestEffect, latchAfterComeBackLater, tickRest } from './src/restTimer';
 import { pickTrainingDay, lastValuesForDay } from './src/trainingDay';
 import { recentRatingsForExercise } from './src/ratingHistory';
 import ParticleTimer from './src/ParticleTimer';
@@ -125,12 +127,18 @@ function AppInner() {
   const lastSetValuesRef = useRef({});
   const workoutActionRunning = useRef(false);
   const restEndTriggeredRef = useRef(false);
+  // True once this rest's deadline has started the bell/explosion. A later
+  // tick still sees the latch, and that must not be logged as a stuck timer.
+  const restCompletionClaimedRef = useRef(false);
+  const restStuckLoggedRef = useRef(false);
+  const showExplosionRef = useRef(false);
   // Set to true if the OS-delivered bell notification (notifee) fires while
   // the JS thread was suspended — used to avoid a double-ring when JS wakes.
   const bellAlreadyRangRef = useRef(false);
   // Mirror of `step` readable from mount-once listeners
   const stepRef = useRef('WEIGHT');
   stepRef.current = step;
+  showExplosionRef.current = showExplosion;
   // Tracks foreground state so the widget effect re-runs on foregrounding —
   // a display skipped by the FGS guard (backgrounded, service dead) must be
   // retried once the app is active, or a resumed workout has no service.
@@ -413,6 +421,8 @@ function AppInner() {
         secsLeft: stepRef.current === 'REST' && restEndTimeRef.current
           ? Math.floor((restEndTimeRef.current - Date.now()) / 1000)
           : null,
+        restEndTriggered: restEndTriggeredRef.current,
+        showExplosion: showExplosionRef.current,
       });
     }, 20000);
     let lastTick = Date.now();
@@ -437,14 +447,31 @@ function AppInner() {
     await playBellViaAudio(require('./assets/boxing_bell.mp3'));
   }
 
-  // Timestamp-based timer — survives app backgrounding
+  // Timestamp-based timer — survives app backgrounding. A tick that runs
+  // late compares restEndTimeRef to Date.now(), so the deadline is not an
+  // interval count that has to be re-armed after a resume or an exercise switch.
   useEffect(() => {
     if (step !== 'REST') {
       restEndTriggeredRef.current = false; // reset for the next rest
+      restCompletionClaimedRef.current = false;
       return;
     }
-    if (restSecsLeft <= 0 && !showExplosion && restEndTriggeredRef.current) {
-      setStep('WEIGHT');
+    const opened = beginRestEffect({
+      restEndTime: restEndTimeRef.current,
+      endLatched: restEndTriggeredRef.current,
+      secsLeft: restSecsLeft,
+      showExplosion,
+      now: Date.now(),
+    });
+    restEndTriggeredRef.current = opened.endLatched;
+    if (opened.clearedStaleLatch) {
+      glog('rest-start', 'cleared stale end latch', { secsLeft: restSecsLeft });
+    }
+    if (!opened.armInterval) {
+      if (opened.goToWeight) {
+        glog('rest-advance', 'rest already finished', { secsLeft: restSecsLeft });
+        setStep('WEIGHT');
+      }
       return;
     }
 
@@ -462,42 +489,58 @@ function AppInner() {
     };
 
     const tick = async () => {
-      const remainingMs = restEndTimeRef.current - Date.now();
+      const now = Date.now();
+      const decision = tickRest({
+        restEndTime: restEndTimeRef.current,
+        endLatched: restEndTriggeredRef.current,
+        now,
+        completionClaimed: restCompletionClaimedRef.current,
+      });
       // FLOOR, not round: Android's notification chronometer truncates
       // (integer division), so rounding here made the big title number read
       // one second ahead of the small system timer beside "Gymos".
-      const secsLeft = Math.max(0, Math.floor(remainingMs / 1000));
-      setRestSecsLeft(secsLeft);
+      setRestSecsLeft(decision.secsLeft);
+      if (decision.stuck) {
+        // One line per stuck rest. The countdown has reached 0 and the latch
+        // is refusing to advance; heartbeats keep the same flag every 20s.
+        if (!restStuckLoggedRef.current) {
+          restStuckLoggedRef.current = true;
+          glog('rest-stuck', 'deadline reached but end already latched', {
+            lateBy_ms: now - restEndTimeRef.current,
+          });
+        }
+        return;
+      }
       // Fire on the actual deadline rather than on the displayed second.
       // Keying the bell off the rounded value made it ring up to 500ms early
       // (every lateBy_ms in the logs was negative).
-      if (remainingMs <= 0 && !restEndTriggeredRef.current) {
-        restEndTriggeredRef.current = true;
-        const lateBy = Date.now() - restEndTimeRef.current;
-        const appActive = AppState.currentState === 'active';
-        const alreadyRang = await checkAlreadyRang();
-        const action = decideRestEndAction(alreadyRang, appActive);
-        glog('rest-end', 'tick detected end', {
-          lateBy_ms: lateBy,
-          appState: AppState.currentState,
-          alreadyRang,
-          branch: action,
-        });
+      if (!decision.complete) return;
+      restCompletionClaimedRef.current = true;
+      restEndTriggeredRef.current = true;
+      const lateBy = now - restEndTimeRef.current;
+      const appActive = AppState.currentState === 'active';
+      const alreadyRang = await checkAlreadyRang();
+      const action = decideRestEndAction(alreadyRang, appActive);
+      glog('rest-end', 'tick detected end', {
+        lateBy_ms: lateBy,
+        appState: AppState.currentState,
+        alreadyRang,
+        branch: action,
+      });
 
-        if (action === 'suppress') {
-          // notifee already rang it — clear the drawer, leave audio alone.
-          await cancelAllPendingBells();
-          await dismissBellFromDrawer();
-        } else if (action === 'in-app') {
-          // Foreground: play via expo-av with DuckOthers, cancel pending notifee.
-          await cancelAllPendingBells();
-          playBell();
-        } else {
-          // backgrounded with no fire yet — let notifee fire it. Don't cancel.
-          glog('rest-end', 'defer to notifee');
-        }
-        setShowExplosion(true);
+      if (action === 'suppress') {
+        // notifee already rang it — clear the drawer, leave audio alone.
+        await cancelAllPendingBells();
+        await dismissBellFromDrawer();
+      } else if (action === 'in-app') {
+        // Foreground: play via expo-av with DuckOthers, cancel pending notifee.
+        await cancelAllPendingBells();
+        playBell();
+      } else {
+        // backgrounded with no fire yet — let notifee fire it. Don't cancel.
+        glog('rest-end', 'defer to notifee');
       }
+      setShowExplosion(true);
     };
 
     // 250ms so the displayed second flips within ~250ms of the true boundary,
@@ -552,6 +595,10 @@ function AppInner() {
   // Update the persistent session notification whenever workout state changes
   useEffect(() => {
     if (screen !== 'workout' || !state) return;
+    if (state.swap_slot) {
+      dismissSessionWidget();
+      return;
+    }
     const ex = currentExercise(state);
     if (!ex) {
       dismissSessionWidget();
@@ -608,12 +655,14 @@ function AppInner() {
   widgetActionHandlerRef.current = (action) => {
     if (action === ACTION_SKIP_REST) {
       if (step === 'REST') {
+        glog('rest-advance', 'skipped from notification');
         cancelAllPendingBells();
         restEndTriggeredRef.current = true;
         setRestSecsLeft(0);
         setStep('WEIGHT');
       }
     } else if (action === ACTION_LOG_SAME || FEEL_BY_ACTION[action]) {
+      if (state?.swap_slot) return;
       if (step === 'WEIGHT' && state) {
         const r = parseInt(inputReps);
         if (!isNaN(r) && r > 0) runWorkoutAction(() => logSet(FEEL_BY_ACTION[action] ?? null));
@@ -656,7 +705,7 @@ function AppInner() {
   }
 
   async function handleSwitchExercise(exerciseId) {
-    if (step !== 'WEIGHT' || !state) return;
+    if (step !== 'WEIGHT' || !state || state.swap_slot) return;
     const next = switchExercise(state, exerciseId);
     if (next === state) return;
     await saveState(next);
@@ -698,9 +747,38 @@ function AppInner() {
   const onResumeWaiting = id => runWorkoutAction(() =>
     moveWorkoutCursor(resumeWaitingExercise(state, id)));
 
+  async function handleComeBackLater() {
+    const next = beginComeBackLater(state);
+    if (next === state) return;
+    const latched = latchAfterComeBackLater(step);
+    glog('come-back-later', 'parked current exercise', {
+      step,
+      exerciseId: currentExercise(state)?.id ?? null,
+      opensPicker: !!next.swap_slot,
+      latched,
+      waiting: waitingExercises(next).length,
+    });
+    await moveWorkoutCursor(next);
+    if (!next.swap_slot) return;
+    // The picker is the next decision. Stop a rest that is actually running
+    // so a tick already in flight cannot ring under the picker. On the weight
+    // screen there is no rest; latching there used to stick the next countdown
+    // at 0, because setStep('WEIGHT') does not re-run the effect that clears it.
+    if (latched) {
+      restEndTriggeredRef.current = true;
+      restEndTimeRef.current = 0;
+      setRestSecsLeft(0);
+      setShowExplosion(false);
+      setStep('WEIGHT');
+    }
+    await cancelAllPendingBells();
+    await dismissBellFromDrawer();
+  }
+
   // `rating` comes from a notification button; the in-app button uses the
   // rating selected on screen.
   async function logSet(rating = feel) {
+    if (state?.swap_slot) return;
     const ex = currentExercise(state);
     if (!ex) return;
     if (!FEELS.some(option => option.id === rating)) {
@@ -749,10 +827,20 @@ function AppInner() {
     prefillInputs(nextExercise);
 
     const secs = getRestSeconds(state);
-    restEndTimeRef.current = Date.now() + secs * 1000;
-    glog('rest-start', 'rest period started', { secs, ends_at: new Date(restEndTimeRef.current).toISOString() });
+    const endWasLatched = restEndTriggeredRef.current;
+    const armed = armRest(Date.now(), secs);
+    restEndTriggeredRef.current = armed.endLatched;
+    restEndTimeRef.current = armed.restEndTime;
+    restCompletionClaimedRef.current = false;
+    restStuckLoggedRef.current = false;
+    glog('rest-start', 'rest period started', {
+      secs,
+      ends_at: new Date(armed.restEndTime).toISOString(),
+      endWasLatched,
+      waiting: waitingExercises(newState).length,
+    });
     setRestTotal(secs);
-    setRestSecsLeft(secs);
+    setRestSecsLeft(armed.secsLeft);
     bellAlreadyRangRef.current = false;
     // Cancel any pending bells before scheduling a new one. Fixes the ghost
     // notification bug: a rapid second logSet used to leave the previous
@@ -768,6 +856,7 @@ function AppInner() {
   // `confirmed` is set once the user agrees to end the workout. Skipping the
   // last exercise finishes the session, which is easy to hit by mistake.
   async function skipExercise(confirmed = false) {
+    if (state?.swap_slot) return;
     const ex = currentExercise(state);
     const block = currentBlock(state);
 
@@ -912,6 +1001,13 @@ function AppInner() {
   const completedSets = state.sets.filter(s => !s.skipped).length;
   const progress = Math.min(completedSets / TOTAL_SETS, 1);
   const waiting = waitingExercises(state);
+  const swapPicker = (
+    <SwapPicker
+      state={state}
+      onPick={id => runWorkoutAction(() => moveWorkoutCursor(swapInExercise(state, id)))}
+      onCancel={() => runWorkoutAction(() => moveWorkoutCursor(cancelSwap(state)))}
+    />
+  );
   if (!ex || !block) {
     return (
       <View style={[styles.safe, { paddingTop: topInset }]}>
@@ -923,6 +1019,7 @@ function AppInner() {
             <Text style={styles.primaryBtnText}>Finish workout</Text>
           </TouchableOpacity>
         </ScrollView>
+        {swapPicker}
       </View>
     );
   }
@@ -945,32 +1042,36 @@ function AppInner() {
 
           <View style={styles.blockHeader}>
             <Text style={styles.blockLabel}>Day {findDay(state.day).id} · {block.name}</Text>
-            <View style={styles.setCounterBadge}>
-              <Text style={styles.setCounter}>Set {state.set_num}/{ex.sets}</Text>
-            </View>
           </View>
 
           {block.type === 'superset' && (
             <View style={styles.supersetRow}>
               {block.exercises.map(e => {
-                const nextSet = nextSetForExercise(state, e.id);
+                const parked = !state.return_cursor && waiting.some(item => item.exercise.id === e.id);
+                const nextSet = parked ? null : nextSetForExercise(state, e.id);
                 const active = e.id === ex.id;
-                const disabled = step !== 'WEIGHT' || active || nextSet === null;
+                const disabled = step !== 'WEIGHT' || active || parked || nextSet === null;
+                const setLabel = parked ? 'Waiting' : nextSet === null ? 'Done' : `Set ${nextSet}/${e.sets}`;
                 return (
                   <TouchableOpacity
                     key={e.id}
-                    style={[styles.supersetPill, active && styles.supersetPillActive, nextSet === null && styles.supersetPillDone]}
+                    style={[
+                      styles.supersetPill,
+                      active && styles.supersetPillActive,
+                      parked && styles.supersetPillWaiting,
+                      !parked && nextSet === null && styles.supersetPillDone,
+                    ]}
                     onPress={() => runWorkoutAction(() => handleSwitchExercise(e.id))}
                     disabled={disabled}
                     accessibilityRole="button"
                     accessibilityState={{ selected: active, disabled }}
-                    accessibilityLabel={`${e.name}, ${nextSet === null ? 'done' : `set ${nextSet} of ${e.sets}`}`}
+                    accessibilityLabel={`${e.name}, ${parked ? 'waiting' : nextSet === null ? 'done' : `set ${nextSet} of ${e.sets}`}`}
                   >
-                    <Text style={[styles.supersetPillText, active && styles.supersetPillTextActive]} numberOfLines={1}>
+                    <Text style={[styles.supersetPillText, active && styles.supersetPillTextActive, parked && styles.supersetPillTextWaiting]} numberOfLines={1}>
                       {e.name}
                     </Text>
-                    <Text style={[styles.supersetPillSet, active && styles.supersetPillSetActive]}>
-                      {nextSet === null ? 'Done' : `Set ${nextSet}/${e.sets}`}
+                    <Text style={[styles.supersetPillSet, active && styles.supersetPillSetActive, parked && styles.supersetPillTextWaiting]}>
+                      {setLabel}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -992,7 +1093,7 @@ function AppInner() {
                 <TouchableOpacity
                   accessibilityRole="button"
                   style={[styles.secondaryBtn, styles.undoBtn, styles.queueAction]}
-                  onPress={() => runWorkoutAction(() => moveWorkoutCursor(deferExercise(state)))}
+                  onPress={() => runWorkoutAction(handleComeBackLater)}
                 >
                   <Text style={styles.undoBtnText}>Come back later →</Text>
                 </TouchableOpacity>
@@ -1051,7 +1152,12 @@ function AppInner() {
                 <ParticleTimer
                   totalSecs={restTotal}
                   secsLeft={restSecsLeft}
-                  onSkip={() => { cancelAllPendingBells(); setRestSecsLeft(0); setStep('WEIGHT'); }}
+                  onSkip={() => {
+                    glog('rest-advance', 'skipped');
+                    cancelAllPendingBells();
+                    setRestSecsLeft(0);
+                    setStep('WEIGHT');
+                  }}
                 />
               </>
             )}
@@ -1129,8 +1235,13 @@ function AppInner() {
         </ScrollView>
       </KeyboardAvoidingView>
       {showExplosion && (
-        <Explosion onDone={() => { setShowExplosion(false); setStep('WEIGHT'); }} />
+        <Explosion onDone={() => {
+          glog('rest-advance', 'explosion finished');
+          setShowExplosion(false);
+          setStep('WEIGHT');
+        }} />
       )}
+      {swapPicker}
     </View>
   );
 }
@@ -1140,6 +1251,61 @@ export default function App() {
     <SafeAreaProvider>
       <ErrorBoundary><AppInner /></ErrorBoundary>
     </SafeAreaProvider>
+  );
+}
+
+function SwapPicker({ state, onPick, onCancel }) {
+  if (!state?.swap_slot) return null;
+  const candidates = swapCandidates(state);
+  const parked = waitingExercises(state).find(item =>
+    !item.displaced
+    && item.block_idx === state.swap_slot.block_idx
+    && item.exercise_idx === state.swap_slot.exercise_idx);
+  const name = parked?.exercise.name ?? 'This exercise';
+  return (
+    <Modal visible animationType="slide" transparent onRequestClose={onCancel}>
+      <View style={styles.swapBackdrop}>
+        <TouchableOpacity
+          style={styles.swapDismiss}
+          activeOpacity={1}
+          onPress={onCancel}
+          accessibilityRole="button"
+          accessibilityLabel="Just come back later"
+        />
+        <View style={styles.swapSheet}>
+          <Text style={styles.swapTitle}>Come back later</Text>
+          <Text style={styles.swapSubtitle}>{name} is waiting. Pick what to do instead.</Text>
+          <ScrollView style={styles.swapList} keyboardShouldPersistTaps="handled">
+            {candidates.map(candidate => {
+              const sets = candidate.exercise.sets;
+              const detail = `${candidate.block_name} · ${sets} ${sets === 1 ? 'set' : 'sets'}`;
+              return (
+                <TouchableOpacity
+                  key={candidate.exercise.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Swap in ${candidate.exercise.name}, ${detail}`}
+                  style={styles.waitingRow}
+                  onPress={() => onPick(candidate.exercise.id)}
+                >
+                  <View style={styles.waitingCopy}>
+                    <Text style={styles.undoBtnText}>{candidate.exercise.name}</Text>
+                    <Text style={styles.waitingDetail}>{detail}</Text>
+                  </View>
+                  <Text style={styles.undoBtnText} importantForAccessibility="no">→</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+          <TouchableOpacity
+            accessibilityRole="button"
+            style={[styles.secondaryBtn, styles.undoBtn, styles.queueAction]}
+            onPress={onCancel}
+          >
+            <Text style={styles.undoBtnText}>Just come back later</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -1351,15 +1517,8 @@ const styles = StyleSheet.create({
   syncStatus: { fontSize: 11, color: C.muted, textAlign: 'center', marginTop: 2 },
 
   workoutContainer: { padding: 16, paddingTop: 8, paddingBottom: 16 },
-  blockHeader: {
-    flexDirection: 'row', justifyContent: 'space-between',
-    alignItems: 'center', marginBottom: 4,
-  },
-  blockLabel: { fontSize: 13, color: C.muted, fontWeight: '500', flex: 1 },
-  setCounterBadge: {
-    backgroundColor: C.accent + '18', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4,
-  },
-  setCounter: { fontSize: 13, color: C.accent, fontWeight: '700' },
+  blockHeader: { marginBottom: 4 },
+  blockLabel: { fontSize: 13, color: C.muted, fontWeight: '500' },
   supersetRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
   supersetPill: {
     flex: 1, borderRadius: 20, borderWidth: 1.5, borderColor: C.border,
@@ -1367,7 +1526,9 @@ const styles = StyleSheet.create({
   },
   supersetPillActive: { backgroundColor: C.primary, borderColor: C.primary },
   supersetPillDone: { opacity: 0.55 },
+  supersetPillWaiting: { borderColor: C.accent },
   supersetPillText: { fontSize: 11, color: C.muted, fontWeight: '500', textAlign: 'center' },
+  supersetPillTextWaiting: { color: C.accent },
   supersetPillTextActive: { color: '#FFF', fontWeight: '700' },
   supersetPillSet: { fontSize: 10, color: C.muted, marginTop: 2 },
   supersetPillSetActive: { color: '#DDD' },
@@ -1425,6 +1586,15 @@ const styles = StyleSheet.create({
   undoBtn: { borderColor: C.accent },
   undoBtnText: { color: C.accent, fontSize: 14, fontWeight: '600' },
   queueAction: { flex: 0, minHeight: 44, justifyContent: 'center', marginBottom: 8 },
+  swapBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.35)', justifyContent: 'flex-end' },
+  swapDismiss: { flex: 1 },
+  swapSheet: {
+    backgroundColor: C.bg, borderTopLeftRadius: 16, borderTopRightRadius: 16,
+    padding: 16, paddingBottom: 28, maxHeight: '78%',
+  },
+  swapTitle: { fontSize: 22, fontWeight: '700', color: C.primary, marginBottom: 4 },
+  swapSubtitle: { fontSize: 14, color: C.muted, marginBottom: 12 },
+  swapList: { flexGrow: 0, marginBottom: 8 },
   waitingRow: {
     flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44,
     backgroundColor: C.accent + '18', borderWidth: 1, borderColor: C.accent,
