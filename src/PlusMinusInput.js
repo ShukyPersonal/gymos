@@ -32,7 +32,7 @@ export default function PlusMinusInput({ value, onChange, step = 1, placeholder,
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', gap: 6, marginVertical: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6, marginVertical: 8, minWidth: 0 },
   btnCompact: {
     width: 38, height: 56,
     borderRadius: 10, borderWidth: 1.5, borderColor: '#E8E8E8',
@@ -41,7 +41,7 @@ const styles = StyleSheet.create({
   },
   btnTextCompact: { fontSize: 20, fontWeight: '600', color: '#1A1A1A', lineHeight: 24 },
   inputCompact: {
-    flex: 1, height: 56,
+    flex: 1, height: 56, minWidth: 0,
     borderWidth: 1.5, borderColor: '#E8E8E8', borderRadius: 10,
     fontSize: 28, fontWeight: '700', color: '#1A1A1A',
     textAlign: 'center', backgroundColor: '#FAFAFA',
