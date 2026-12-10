@@ -92,6 +92,8 @@ I can switch between exercises in a superset. If the equipment is busy, I tap **
 | Nov 22 | GitHub Actions runs the unit tests and an API 37 boot-smoke check. That job does not publish an update. |
 | Dec 4 | Come back later works on any unfinished exercise. A picker can swap in another exercise that has not started yet. |
 | Dec 6 | The rest countdown no longer sticks at 0 after Come back later. The extra set badge was removed from the workout header. |
+| Dec 9 | Exercise illustrations replaced with the approved set. |
+| Dec 9 | The logging screen pins the exercise and illustration at the top and the logger at the bottom. Rest sits in the gap. A rest that finishes on its own ends on the go box. |
 
 ### Lessons that cost weeks
 

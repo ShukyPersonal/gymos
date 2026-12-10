@@ -1,20 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
-  <!-- pull-up bar -->
-  <rect x="15" y="10" width="70" height="6" rx="3" fill="#1A1A1A"/>
-  <!-- hands gripping bar -->
-  <rect x="30" y="14" width="8" height="10" rx="3" fill="#1A1A1A"/>
-  <rect x="62" y="14" width="8" height="10" rx="3" fill="#1A1A1A"/>
-  <!-- arms -->
-  <line x1="34" y1="22" x2="42" y2="38" stroke="#1A1A1A" stroke-width="5" stroke-linecap="round"/>
-  <line x1="66" y1="22" x2="58" y2="38" stroke="#1A1A1A" stroke-width="5" stroke-linecap="round"/>
-  <!-- head -->
-  <circle cx="50" cy="32" r="7" fill="#1A1A1A"/>
-  <!-- torso -->
-  <rect x="43" y="38" width="14" height="22" rx="5" fill="#1A1A1A"/>
-  <!-- legs hanging -->
-  <line x1="47" y1="60" x2="44" y2="82" stroke="#1A1A1A" stroke-width="5" stroke-linecap="round"/>
-  <line x1="53" y1="60" x2="56" y2="82" stroke="#1A1A1A" stroke-width="5" stroke-linecap="round"/>
-  <!-- feet -->
-  <line x1="44" y1="82" x2="38" y2="86" stroke="#1A1A1A" stroke-width="4" stroke-linecap="round"/>
-  <line x1="56" y1="82" x2="62" y2="86" stroke="#1A1A1A" stroke-width="4" stroke-linecap="round"/>
+  <rect width="100" height="100" fill="#EEF4FB"/>
+  <line x1="8" y1="92" x2="92" y2="92" stroke="#C9D5E3" stroke-width="2.5" stroke-linecap="round" />
+  <rect x="41" y="86" width="18" height="6" rx="2" fill="#1F5FA8" />
+  <rect x="45" y="76" width="10" height="12" rx="2" fill="#1F5FA8" />
+  <rect x="36" y="72" width="28" height="7" rx="3.5" fill="#2D7DD2" />
+  <rect x="10" y="18" width="80" height="5" rx="2.5" fill="#2D7DD2" />
+  <rect x="10" y="18" width="5" height="10" rx="2.5" fill="#2D7DD2" />
+  <rect x="85" y="18" width="5" height="10" rx="2.5" fill="#2D7DD2" />
+  <polyline points="40,42 22,40 26,20" stroke="#1A1A1A" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <polyline points="60,42 78,40 74,20" stroke="#1A1A1A" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <polyline points="46,60 45,74" stroke="#1A1A1A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <polyline points="54,60 55,74" stroke="#1A1A1A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <path d="M37,38 Q50,34 63,38 L58,64 Q50,67 42,64 Z" fill="#1A1A1A"/>
+  <circle cx="50" cy="20.5" r="6.5" fill="#1A1A1A"/>
+  <circle cx="26" cy="21" r="3.2" fill="#1A1A1A"/><circle cx="74" cy="21" r="3.2" fill="#1A1A1A"/>
+  <path d="M92,66 Q96,50 92,36" stroke="#2D7DD2" stroke-width="2" stroke-dasharray="3 3" stroke-linecap="round" fill="none" opacity="0.75"/><polyline points="95.12266300017006,39.90499369876174 92,36 90.40124312607533,40.73750740981781" stroke="#2D7DD2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.9"/>
 </svg>

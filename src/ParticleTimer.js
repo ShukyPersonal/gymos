@@ -1,37 +1,99 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Dimensions } from 'react-native';
-import Svg, { Polyline, Circle } from 'react-native-svg';
+import { View, Text, TouchableOpacity, StyleSheet, Dimensions, PixelRatio } from 'react-native';
+import Svg, { Polyline, Circle, Defs, LinearGradient, Stop, Text as SvgText } from 'react-native-svg';
+import { GO_LINES } from './restPresentation';
 // Note: switched from per-particle Line+Circle (~800 SVG nodes at full tail)
 // to batched Polylines (~14 SVG nodes) for performance.
 
 const SCREEN_W = Dimensions.get('window').width;
-const WIDTH = SCREEN_W - 32; // workoutContainer has padding 16 each side
-const HEIGHT = 180;
 const INSET = 14;
-const PATH_W = WIDTH - 2 * INSET;
-const PATH_H = HEIGHT - 2 * INSET;
-const PERIMETER = 2 * (PATH_W + PATH_H);
 
 const SPEED_BASE = 3;        // px/frame at progress=0
 const SPEED_BOOST = 4.5;     // multiplier at progress=1 → ~16 px/frame
 const SPAWN_INTERVAL = 5;    // px between particle spawns (constant regardless of speed)
 const MIN_TAIL_PX = 70;      // tail length in px at progress=0
-const MAX_TAIL_PX = PERIMETER + 40; // overlap so head visibly eats the tail at progress=1
 const HARD_CAP = 260;
 
-function perimeterPoint(dist) {
-  const d = ((dist % PERIMETER) + PERIMETER) % PERIMETER;
-  if (d < PATH_W) return { x: INSET + d, y: INSET, dx: 1, dy: 0 };
-  if (d < PATH_W + PATH_H) return { x: INSET + PATH_W, y: INSET + (d - PATH_W), dx: 0, dy: 1 };
-  if (d < 2 * PATH_W + PATH_H) return { x: INSET + PATH_W - (d - PATH_W - PATH_H), y: INSET + PATH_H, dx: -1, dy: 0 };
-  return { x: INSET, y: INSET + PATH_H - (d - 2 * PATH_W - PATH_H), dx: 0, dy: -1 };
+function buildGeometry(width, height) {
+  const w = Math.max(width, INSET * 2 + 20);
+  const h = Math.max(height, INSET * 2 + 20);
+  const PATH_W = w - 2 * INSET;
+  const PATH_H = h - 2 * INSET;
+  return { PATH_W, PATH_H, PERIMETER: 2 * (PATH_W + PATH_H), width: w, height: h };
 }
 
-export default function ParticleTimer({ totalSecs, secsLeft, onSkip }) {
+function makePerimeterPoint(geo) {
+  return function perimeterPoint(dist) {
+    const d = ((dist % geo.PERIMETER) + geo.PERIMETER) % geo.PERIMETER;
+    if (d < geo.PATH_W) return { x: INSET + d, y: INSET, dx: 1, dy: 0 };
+    if (d < geo.PATH_W + geo.PATH_H) return { x: INSET + geo.PATH_W, y: INSET + (d - geo.PATH_W), dx: 0, dy: 1 };
+    if (d < 2 * geo.PATH_W + geo.PATH_H) {
+      return { x: INSET + geo.PATH_W - (d - geo.PATH_W - geo.PATH_H), y: INSET + geo.PATH_H, dx: -1, dy: 0 };
+    }
+    return { x: INSET, y: INSET + geo.PATH_H - (d - 2 * geo.PATH_W - geo.PATH_H), dx: 0, dy: -1 };
+  };
+}
+
+function GoWordmark({ width, height, fontScale }) {
+  const size = Math.round(28 * fontScale);
+  const lineHeight = Math.round(size * 1.12);
+  const block = lineHeight * GO_LINES.length;
+  const firstBaseline = (height - block) / 2 + size * 0.8;
+  const common = {
+    fontSize: size,
+    fontWeight: '900',
+    fontStyle: 'italic',
+    fontFamily: 'sans-serif',
+    textAnchor: 'middle',
+  };
+  return (
+    <Svg width={width} height={height} pointerEvents="none">
+      <Defs>
+        <LinearGradient id="goGrad" x1="0" y1="0" x2="1" y2="0">
+          <Stop offset="0" stopColor="#3DDCFF" />
+          <Stop offset="0.45" stopColor="#B45CFF" />
+          <Stop offset="0.75" stopColor="#FF5CA8" />
+          <Stop offset="1" stopColor="#FFD23D" />
+        </LinearGradient>
+      </Defs>
+      {GO_LINES.map((line, i) => (
+        <SvgText
+          key={`glow-${line}`}
+          {...common}
+          x={width / 2}
+          y={firstBaseline + i * lineHeight}
+          fill="#B45CFF"
+          opacity={0.55}
+          stroke="#C77DFF"
+          strokeWidth={7}
+        >
+          {line}
+        </SvgText>
+      ))}
+      {GO_LINES.map((line, i) => (
+        <SvgText
+          key={line}
+          {...common}
+          x={width / 2}
+          y={firstBaseline + i * lineHeight}
+          fill="url(#goGrad)"
+        >
+          {line}
+        </SvgText>
+      ))}
+    </Svg>
+  );
+}
+
+export default function ParticleTimer({ totalSecs, secsLeft, onSkip, height = 180, mode = 'timer' }) {
+  const fontScale = Math.max(1, PixelRatio.getFontScale?.() || 1);
+  // Native Text grows with the system font scale. Grow the box with it so the
+  // countdown and the go line stay inside the rounded rect.
+  const boxHeight = Math.round(height * fontScale);
+  const compact = height <= 140;
+  const [width, setWidth] = useState(Math.max(120, SCREEN_W - 32));
   const [frame, setFrame] = useState({ particles: [], tick: 0, headX: INSET, headY: INSET });
-  const stateRef = useRef({ particles: [], tick: 0, nextId: 0, dist: 0, lastSpawnDist: 0 });
   const progressRef = useRef(0);
-  const rafRef = useRef(null);
   const lastRenderRef = useRef(0);
 
   useEffect(() => {
@@ -43,15 +105,17 @@ export default function ParticleTimer({ totalSecs, secsLeft, onSkip }) {
   }, [totalSecs, secsLeft]);
 
   useEffect(() => {
-    const s = stateRef.current;
+    const geo = buildGeometry(width, boxHeight);
+    const perimeterPoint = makePerimeterPoint(geo);
+    const maxTail = geo.PERIMETER + 40;
+    const s = { particles: [], tick: 0, nextId: 0, dist: 0, lastSpawnDist: 0 };
+    let raf = null;
 
     const loop = (timestamp) => {
       const progress = progressRef.current;
-      // Comet accelerates as rest wraps up — energy builds for the next set
       const speedNow = SPEED_BASE * (1 + progress * SPEED_BOOST);
       s.dist += speedNow;
 
-      // Spawn particles at fixed perimeter spacing, regardless of speed
       while (s.dist - s.lastSpawnDist >= SPAWN_INTERVAL) {
         s.lastSpawnDist += SPAWN_INTERVAL;
         const point = perimeterPoint(s.lastSpawnDist);
@@ -67,8 +131,7 @@ export default function ParticleTimer({ totalSecs, secsLeft, onSkip }) {
         });
       }
 
-      const tailDist = MIN_TAIL_PX + progress * (MAX_TAIL_PX - MIN_TAIL_PX);
-
+      const tailDist = MIN_TAIL_PX + progress * (maxTail - MIN_TAIL_PX);
       for (let i = s.particles.length - 1; i >= 0; i--) {
         const p = s.particles[i];
         p.x += p.vx;
@@ -81,9 +144,7 @@ export default function ParticleTimer({ totalSecs, secsLeft, onSkip }) {
           p.life = Math.max(0.4, 1 - t * 0.7);
         }
       }
-
       while (s.particles.length > HARD_CAP) s.particles.shift();
-
       s.tick++;
 
       if (timestamp - lastRenderRef.current >= 33) {
@@ -91,26 +152,38 @@ export default function ParticleTimer({ totalSecs, secsLeft, onSkip }) {
         const headPoint = perimeterPoint(s.dist);
         setFrame({ particles: [...s.particles], tick: s.tick, headX: headPoint.x, headY: headPoint.y });
       }
-
-      rafRef.current = requestAnimationFrame(loop);
+      raf = requestAnimationFrame(loop);
     };
 
-    rafRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafRef.current);
-  }, []);
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [width, boxHeight]);
+
+  const head = compact
+    ? [{ r: 12, fill: 'rgba(255,255,255,0.18)' }, { r: 7, fill: 'rgba(255,255,255,0.45)' }, { r: 4, fill: '#fff' }]
+    : [{ r: 16, fill: 'rgba(255,255,255,0.18)' }, { r: 9, fill: 'rgba(255,255,255,0.45)' }, { r: 5, fill: '#fff' }];
 
   return (
-    <View style={styles.container}>
-      <Svg width={WIDTH} height={HEIGHT} style={StyleSheet.absoluteFill}>
+    <View
+      accessibilityLabel={mode === 'go' ? "Let's fucking go" : undefined}
+      onLayout={(e) => {
+        const next = Math.round(e.nativeEvent.layout.width);
+        if (next > 0 && next !== width) setWidth(next);
+      }}
+      style={[
+        styles.container,
+        { height: boxHeight, marginBottom: compact ? 0 : 12 },
+      ]}
+    >
+      <Svg width={width} height={boxHeight} style={StyleSheet.absoluteFill} pointerEvents="none">
         {(() => {
           const SEG_SIZE = 25;
           const segs = [];
           for (let i = 0; i < frame.particles.length; i += SEG_SIZE) {
-            // include one shared vertex with the next segment so there's no visual gap
             const seg = frame.particles.slice(i, i + SEG_SIZE + 1);
             if (seg.length < 2) continue;
             const lastP = seg[seg.length - 1];
-            const avgLife = seg.reduce((s, p) => s + p.life, 0) / seg.length;
+            const avgLife = seg.reduce((sum, p) => sum + p.life, 0) / seg.length;
             const hue = Math.round((frame.tick + lastP.life * 120) % 360);
             const points = seg.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
             segs.push({ key: i, points, hue, alpha: avgLife });
@@ -136,41 +209,48 @@ export default function ParticleTimer({ totalSecs, secsLeft, onSkip }) {
             </React.Fragment>
           ));
         })()}
-        {/* Bright comet head — always visible on top so motion is clear even when tail wraps */}
-        <Circle cx={frame.headX} cy={frame.headY} r={16} fill="rgba(255,255,255,0.18)" />
-        <Circle cx={frame.headX} cy={frame.headY} r={9} fill="rgba(255,255,255,0.45)" />
-        <Circle cx={frame.headX} cy={frame.headY} r={5} fill="#fff" />
+        {head.map(circle => (
+          <Circle key={circle.r} cx={frame.headX} cy={frame.headY} r={circle.r} fill={circle.fill} />
+        ))}
       </Svg>
 
-      <View style={styles.overlay}>
-        <Text style={styles.countdown}>{secsLeft}</Text>
-        <Text style={styles.countdownLabel}>seconds</Text>
-        <TouchableOpacity onPress={onSkip} style={styles.skipBtn}>
-          <Text style={styles.skipText}>Skip →</Text>
-        </TouchableOpacity>
-      </View>
+      {mode === 'go' ? (
+        <View style={styles.overlay} pointerEvents="none">
+          <GoWordmark width={width} height={boxHeight} fontScale={fontScale} />
+        </View>
+      ) : (
+        <View style={styles.overlay} pointerEvents="box-none">
+          <Text style={[styles.countdown, compact && styles.countdownCompact]}>{secsLeft}</Text>
+          <Text style={[styles.countdownLabel, compact && styles.countdownLabelCompact]}>seconds</Text>
+          <TouchableOpacity onPress={onSkip} style={[styles.skipBtn, compact && styles.skipBtnCompact]}>
+            <Text style={[styles.skipText, compact && styles.skipTextCompact]}>Skip →</Text>
+          </TouchableOpacity>
+        </View>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    width: WIDTH,
-    height: HEIGHT,
-    alignSelf: 'center',
+    width: '100%',
+    alignSelf: 'stretch',
     backgroundColor: '#111',
     borderRadius: 16,
     overflow: 'hidden',
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 12,
   },
-  overlay: { position: 'absolute', alignItems: 'center' },
+  overlay: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
   countdown: { fontSize: 56, fontWeight: '800', color: '#fff', lineHeight: 60 },
+  countdownCompact: { fontSize: 42, lineHeight: 44 },
   countdownLabel: { fontSize: 12, color: 'rgba(255,255,255,0.5)', marginBottom: 12, letterSpacing: 1 },
+  countdownLabelCompact: { fontSize: 11, marginBottom: 4 },
   skipBtn: {
     paddingHorizontal: 18, paddingVertical: 7, borderRadius: 20,
     backgroundColor: 'rgba(255,255,255,0.12)',
   },
+  skipBtnCompact: { paddingHorizontal: 16, paddingVertical: 5 },
   skipText: { color: 'rgba(255,255,255,0.75)', fontSize: 13, fontWeight: '600' },
+  skipTextCompact: { fontSize: 13 },
 });

@@ -26,6 +26,7 @@
         {
           "id": "assisted_pullups",
           "name": "Assisted Pull-ups",
+          "short_name": "Pull-ups",
           "sets": 5,
           "rep_range": [8, 12],
           "weight_increment": 7,
@@ -35,6 +36,7 @@
         {
           "id": "incline_bench_press",
           "name": "Incline Bench Press 30°",
+          "short_name": "Incline Bench",
           "sets": 4,
           "rep_range": [6, 10],
           "weight_increment": 2,
@@ -52,6 +54,7 @@
         {
           "id": "lateral_raises",
           "name": "Lateral Raises (standing)",
+          "short_name": "Lateral Raises",
           "sets": 4,
           "rep_range": [12, 15],
           "weight_increment": 2,
@@ -61,6 +64,7 @@
         {
           "id": "incline_flyes",
           "name": "Incline Chest Flyes 30°",
+          "short_name": "Incline Flyes",
           "sets": 3,
           "rep_range": [10, 12],
           "weight_increment": 2,
@@ -78,6 +82,7 @@
         {
           "id": "hammer_curls",
           "name": "Hammer Curls (60° incline bench)",
+          "short_name": "Hammer Curls",
           "sets": 4,
           "rep_range": [8, 12],
           "weight_increment": 2,
@@ -105,6 +110,7 @@
         {
           "id": "hack_squat",
           "name": "Hack Squat (machine)",
+          "short_name": "Hack Squat",
           "sets": 3,
           "rep_range": [4, 8],
           "weight_increment": 0,
