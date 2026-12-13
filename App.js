@@ -16,15 +16,12 @@ function useTopInset() {
 }
 import * as Updates from 'expo-updates';
 import * as Haptics from 'expo-haptics';
-// expo-av plays the bell in-app. During rest we hold a silent audio loop so
-// the JS thread stays alive in the background — see src/audio.js.
 import {
   playBell as playBellViaAudio, resetToPassive, decideRestEndAction,
 } from './src/audio';
 import {
   setupBellChannel, scheduleRestEndBell, cancelAllPendingBells,
   dismissBellFromDrawer, isBellInDrawer, markBellFired, isOurBellId,
-  BELL_CHANNEL_ID,
 } from './src/bell';
 import notifee, { EventType as NotifeeEventType } from '@notifee/react-native';
 import * as Notifications from 'expo-notifications';
@@ -38,30 +35,17 @@ import { log as glog, startLogSession, endLogSession, syncDanglingSessions, flus
 import { logPreviousExits } from './src/exitForensics';
 import { markBootStarted, markBootSucceeded, rollbackToEmbedded } from './src/bootGuard';
 
-// Differentiate notifications:
-//   • 'gymos-session' (the persistent widget) → show in drawer, no banner, no sound
-//   • Rest-end bell → play sound through notification audio stream (won't fight Spotify
-//     for media focus, so Spotify just ducks instead of pausing). No banner either —
-//     we show the in-app explosion instead.
+// Keep the workout widget silent and visible in the drawer.
 Notifications.setNotificationHandler({
   handleNotification: async (notif) => {
     const id = notif?.request?.identifier;
-    if (id === 'gymos-session') {
-      glog('notif-handler', 'widget notif arrived in foreground', { id });
-      return {
-        shouldShowAlert: false,
-        shouldShowBanner: false,
-        shouldShowList: true,
-        shouldPlaySound: false,
-        shouldSetBadge: false,
-      };
-    }
-    glog('notif-handler', 'bell notif arrived in foreground', { id });
+    const widget = id === 'gymos-session';
+    glog('notif-handler', `${widget ? 'widget' : 'bell'} notif arrived in foreground`, { id });
     return {
       shouldShowAlert: false,
       shouldShowBanner: false,
-      shouldShowList: false,
-      shouldPlaySound: true,
+      shouldShowList: widget,
+      shouldPlaySound: !widget,
       shouldSetBadge: false,
     };
   },
@@ -70,7 +54,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import ErrorBoundary from './src/ErrorBoundary';
 import { loadHistory, loadState, saveState, clearState, finishSession, syncToSheets, loadLastSyncTime, restoreHistoryIfEmpty } from './src/storage';
 import {
-  currentBlock, currentExercise, advance, isComplete,
+  currentBlock, currentExercise, advance, isComplete, skipCurrentExercise,
   getRestSeconds, summarizeSession, totalProgramSets, findDay, blocksForDay,
   nextSetForExercise, switchExercise, waitingExercises, canDeferExercise,
   resumeWaitingExercise, returnFromWaitingExercise,
@@ -122,12 +106,11 @@ function AppInner() {
   const [summary, setSummary] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState(null);
-  const [canUndo, setCanUndo] = useState(false);
+  const [previousState, setPreviousState] = useState(null);
   const [showExplosion, setShowExplosion] = useState(false);
   // Shown in the timer's slot after a rest finishes on its own and the
   // fireworks end. Skipped rests never set this.
   const [showGo, setShowGo] = useState(false);
-  const prevStateRef = useRef(null);
   const lastSetValuesRef = useRef({});
   const workoutActionRunning = useRef(false);
   const restEndTriggeredRef = useRef(false);
@@ -646,12 +629,6 @@ function AppInner() {
     setFeelRequired(false);
   }
 
-  function autoSync(updatedHistory) {
-    syncToSheets(updatedHistory).then(r => {
-      if (r.status === 'ok') setLastSyncTime(new Date());
-    }).catch(() => {});
-  }
-
   // Update the persistent session notification whenever workout state changes
   useEffect(() => {
     if (screen !== 'workout' || !state) return;
@@ -745,20 +722,15 @@ function AppInner() {
     setScreen('workout');
   }
 
-
   async function undoLastSet() {
-    if (!prevStateRef.current) return;
+    if (!previousState) return;
     const decision = followCenter('leave-exercise');
     if (decision.endRestEarly) {
       await cancelAllPendingBells();
       dismissBellFromDrawer();
     }
-    const prev = prevStateRef.current;
-    prevStateRef.current = null;
-    setCanUndo(false);
-    await saveState(prev);
-    setState(prev);
-    prefillInputs(currentExercise(prev));
+    setPreviousState(null);
+    await saveWorkoutPosition(previousState);
     setStep('WEIGHT');
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
   }
@@ -768,9 +740,7 @@ function AppInner() {
     const next = switchExercise(state, exerciseId);
     if (next === state) return;
     followCenter('leave-exercise');
-    await saveState(next);
-    setState(next);
-    prefillInputs(currentExercise(next));
+    await saveWorkoutPosition(next);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   }
 
@@ -787,26 +757,34 @@ function AppInner() {
     }
   }
 
-  async function moveWorkoutCursor(next) {
-    if (next === state) return;
-    setShowGo(false);
+  async function saveWorkoutPosition(next) {
     await saveState(next);
     setState(next);
     const exercise = currentExercise(next);
-    if (exercise) {
-      prefillInputs(exercise);
-    } else {
+    if (exercise) prefillInputs(exercise);
+    return exercise;
+  }
+
+  async function moveWorkoutCursor(next) {
+    const exercise = await saveWorkoutPosition(next);
+    if (!exercise) {
       setRestSecsLeft(0);
       setShowExplosion(false);
       setStep('WEIGHT');
       await cancelAllPendingBells();
       await dismissBellFromDrawer();
     }
+  }
+
+  async function selectExercise(next) {
+    if (next === state) return;
+    setShowGo(false);
+    await moveWorkoutCursor(next);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   }
 
   const onResumeWaiting = id => runWorkoutAction(() =>
-    moveWorkoutCursor(resumeWaitingExercise(state, id)));
+    selectExercise(resumeWaitingExercise(state, id)));
 
   async function handleComeBackLater() {
     const next = beginComeBackLater(state);
@@ -820,8 +798,7 @@ function AppInner() {
       waiting: waitingExercises(next).length,
     });
     if (latched) followCenter('leave-exercise');
-    else setShowGo(false);
-    await moveWorkoutCursor(next);
+    await selectExercise(next);
     // The picker is the next decision. Stop a rest that is actually running
     // so a tick already in flight cannot ring under the picker. On the weight
     // screen there is no rest; latching there used to stick the next countdown
@@ -856,8 +833,7 @@ function AppInner() {
     const w = parseFloat(inputWeight);
     const weight = isNaN(w) ? ex.starting_weight : w;
 
-    prevStateRef.current = state;
-    setCanUndo(true);
+    setPreviousState(state);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
     // Remember what was just logged for this exercise
@@ -870,28 +846,16 @@ function AppInner() {
     const newState = advance({ ...state, sets: updatedSets });
 
     if (isComplete(newState)) {
-      glog('session', 'completed via logSet');
       restHandoffRef.current = false;
       setStep('WEIGHT');
-      const session = await finishSession(newState);
-      const updatedHistory = [...history, session];
-      setHistory(updatedHistory);
-      autoSync(updatedHistory);
-      setSummary(summarizeSession(session));
-      setScreen('summary');
-      endLogSession();
-      return;
+      return completeWorkout(newState, 'completed via logSet');
     }
 
-    await saveState(newState);
-    setState(newState);
-
-    const nextExercise = currentExercise(newState);
+    const nextExercise = await saveWorkoutPosition(newState);
     if (!nextExercise) {
       setStep('WEIGHT');
       return;
     }
-    prefillInputs(nextExercise);
 
     const secs = getRestSeconds(state);
     const endWasLatched = restEndTriggeredRef.current;
@@ -926,31 +890,9 @@ function AppInner() {
   // last exercise finishes the session, which is easy to hit by mistake.
   async function skipExercise(confirmed = false) {
     if (state?.swap_slot) return;
-    const ex = currentExercise(state);
-    const block = currentBlock(state);
-
-    const makeSkip = (exId, setNum) => ({
-      exercise_id: exId, set_num: setNum,
-      weight: null, reps: null, target_reps: null,
-      timestamp: new Date().toISOString(), skipped: true,
-    });
-
-    let s;
-    if (block.type === 'superset') {
-      const newSets = [...state.sets, makeSkip(ex.id, state.set_num)];
-      s = advance({ ...state, sets: newSets });
-      s = { ...s, sets: newSets };
-    } else {
-      let sets = [...state.sets];
-      let cursor = { ...state };
-      while (!isComplete(cursor) && currentExercise(cursor)?.id === ex.id) {
-        sets = [...sets, makeSkip(cursor.exercise_id ?? ex.id, cursor.set_num)];
-        cursor = advance({ ...cursor, sets });
-      }
-      s = { ...cursor, sets };
-    }
-
-    if (isComplete(s) && !confirmed) {
+    const next = skipCurrentExercise(state);
+    const complete = isComplete(next);
+    if (complete && !confirmed) {
       Alert.alert(
         'Skip the last exercise and end the workout?',
         undefined,
@@ -969,52 +911,31 @@ function AppInner() {
       setStep('WEIGHT');
     }
 
-    if (isComplete(s)) {
-      glog('session', 'completed via skipExercise');
-      const session = await finishSession(s);
-      const updatedHistory = [...history, session];
-      setHistory(updatedHistory);
-      autoSync(updatedHistory);
-      setSummary(summarizeSession(session));
-      setScreen('summary');
-      endLogSession();
-      return;
-    }
-
-    await saveState(s);
-    setState(s);
-    const nextExercise = currentExercise(s);
-    if (nextExercise) prefillInputs(nextExercise);
-    else {
-      setRestSecsLeft(0);
-      setShowExplosion(false);
-      setStep('WEIGHT');
-      await cancelAllPendingBells();
-      await dismissBellFromDrawer();
-    }
+    if (complete) return completeWorkout(next, 'completed via skipExercise');
+    await moveWorkoutCursor(next);
     setStep('WEIGHT');
   }
 
-  async function endSessionEarly() {
-    glog('session', 'endSessionEarly');
-    const session = await finishSession(state);
+  async function completeWorkout(finalState, reason) {
+    glog('session', reason);
+    const session = await finishSession(finalState);
     const updatedHistory = [...history, session];
     setHistory(updatedHistory);
-    autoSync(updatedHistory);
+    syncToSheets(updatedHistory).then(result => {
+      if (result.status === 'ok') setLastSyncTime(new Date());
+    }).catch(() => {});
     setSummary(summarizeSession(session));
     setScreen('summary');
     endLogSession();
   }
 
   function confirmEndSession() {
+    const finish = () => runWorkoutAction(() => completeWorkout(state, 'endSessionEarly'));
     const setsLeft = waitingExercises(state).reduce((total, item) => total + item.remaining, 0);
-    if (!setsLeft) {
-      runWorkoutAction(endSessionEarly);
-      return;
-    }
+    if (!setsLeft) return finish();
     Alert.alert('Finish workout?', `${setsLeft} waiting ${setsLeft === 1 ? 'set will' : 'sets will'} be left unlogged.`, [
       { text: 'Keep training', style: 'cancel' },
-      { text: 'Finish workout', style: 'destructive', onPress: () => runWorkoutAction(endSessionEarly) },
+      { text: 'Finish workout', style: 'destructive', onPress: finish },
     ]);
   }
 
@@ -1037,6 +958,7 @@ function AppInner() {
 
   function doneWithSummary() {
     setState(null);
+    setPreviousState(null);
     setSummary(null);
     setScreen('home');
   }
@@ -1081,8 +1003,8 @@ function AppInner() {
   const swapPicker = (
     <SwapPicker
       state={state}
-      onPick={id => runWorkoutAction(() => moveWorkoutCursor(swapInExercise(state, id)))}
-      onCancel={() => runWorkoutAction(() => moveWorkoutCursor(cancelSwap(state)))}
+      onPick={id => runWorkoutAction(() => selectExercise(swapInExercise(state, id)))}
+      onCancel={() => runWorkoutAction(() => selectExercise(cancelSwap(state)))}
     />
   );
   if (!ex || !block) {
@@ -1239,7 +1161,7 @@ function AppInner() {
             <TouchableOpacity
               accessibilityRole="button"
               style={[styles.secondaryBtn, styles.undoBtn, styles.backWaitingBtn]}
-              onPress={() => runWorkoutAction(() => moveWorkoutCursor(returnFromWaitingExercise(state)))}
+              onPress={() => runWorkoutAction(() => selectExercise(returnFromWaitingExercise(state)))}
             >
               <Text style={styles.undoBtnText}>← Back to {returnBlock?.name ?? 'waiting exercises'}</Text>
             </TouchableOpacity>
@@ -1259,7 +1181,7 @@ function AppInner() {
             <TouchableOpacity accessibilityRole="button" onPress={() => runWorkoutAction(skipExercise)} style={styles.secondaryBtn}>
               <Text style={[styles.skipExerciseText, styles.secondaryLabel]}>Skip exercise</Text>
             </TouchableOpacity>
-            {canUndo
+            {previousState
               ? <TouchableOpacity accessibilityRole="button" onPress={() => runWorkoutAction(undoLastSet)} style={[styles.secondaryBtn, styles.undoBtn]}>
                   <Text style={[styles.undoBtnText, styles.secondaryLabel]}>↩ Undo set</Text>
                 </TouchableOpacity>
@@ -1280,7 +1202,6 @@ function AppInner() {
                     onChange={setInputWeight}
                     step={ex.weight_increment || 1}
                     placeholder={String(ex.starting_weight ?? 0)}
-                    compact
                   />
                 </View>
               )}
@@ -1292,7 +1213,6 @@ function AppInner() {
                   onChange={setInputReps}
                   step={1}
                   placeholder="0"
-                  compact
                 />
               </View>
             </View>
@@ -1438,18 +1358,14 @@ function HomeScreen({ history, day, onSwitchDay, onStart, onSync, syncing, lastS
     ? daysSinceLastLiftLabel(last.date, new Date())
     : "Let's get the first one in.";
 
-  // Last 14 days dot pattern
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const dotDays = [];
-  for (let i = 13; i >= 0; i--) {
-    const d = new Date(today);
-    d.setDate(today.getDate() - i);
-    const hit = history.some(s => {
-      const sd = new Date(s.date); sd.setHours(0, 0, 0, 0);
-      return sd.getTime() === d.getTime();
-    });
-    dotDays.push(hit);
-  }
+  // Last 14 days in local time
+  const workoutDays = new Set(history.map(session => new Date(session.date).toDateString()));
+  const today = new Date();
+  const dotDays = Array.from({ length: 14 }, (_, index) => {
+    const date = new Date(today);
+    date.setDate(today.getDate() - 13 + index);
+    return workoutDays.has(date.toDateString());
+  });
 
   // Pulsing halo behind the Start button
   const pulse = useRef(new Animated.Value(0)).current;
@@ -1598,8 +1514,6 @@ const styles = StyleSheet.create({
   dotHit: { backgroundColor: C.accent },
   dotsLabel: { fontSize: 12, color: C.muted, letterSpacing: 0.5 },
 
-  // Summary screen sync button. These two styles were referenced but never
-  // defined, so the text sat directly on top of "Done".
   syncBtn: { paddingVertical: 14, alignItems: 'center', marginBottom: 16 },
   syncBtnText: { color: C.accent, fontSize: 15, fontWeight: '600' },
   syncBtnSmall: { paddingVertical: 8, paddingHorizontal: 14 },
@@ -1662,7 +1576,6 @@ const styles = StyleSheet.create({
   inputRow: { flexDirection: 'row', gap: 12 },
   inputCol: { flex: 1, minWidth: 0 },
   unit: { fontSize: 14, fontWeight: '400', color: C.muted },
-  weightConfirm: { fontSize: 14, color: C.muted, marginBottom: 4 },
   primaryBtn: {
     backgroundColor: C.primary, borderRadius: 12,
     paddingVertical: 12, alignItems: 'center', marginTop: 8,
@@ -1673,11 +1586,6 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center', marginTop: 12,
   },
   logSetBtnText: { color: '#FFF', fontSize: 17, fontWeight: '700' },
-  restCard: {
-    backgroundColor: C.card, borderRadius: 14, padding: 24,
-    alignItems: 'center', marginBottom: 16, borderWidth: 1, borderColor: C.border,
-  },
-  restLabel: { fontSize: 14, color: C.muted, fontWeight: '500', marginBottom: 8 },
   secondaryRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
   secondaryBtn: {
     flex: 1, paddingVertical: 11, paddingHorizontal: 2, alignItems: 'center', justifyContent: 'center',
