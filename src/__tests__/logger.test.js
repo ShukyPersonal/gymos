@@ -105,5 +105,23 @@ describe('flushLaunchDiagnostics', () => {
     const r = await logger.flushLaunchDiagnostics();
     expect(r).toEqual({ uploaded: false, reason: 'session_active' });
     expect(global.fetch).not.toHaveBeenCalled();
+    await logger.endLogSession();
   });
+});
+
+test('persists the same log entries it uploads after a scheduled flush', async () => {
+  jest.useFakeTimers();
+  try {
+    await logger.startLogSession();
+    logger.log('session', 'started');
+    await jest.advanceTimersByTimeAsync(2000);
+    const saved = JSON.parse(asyncStore[KEY])[0];
+    expect(saved.entries.at(-1).message).toBe('started');
+    await logger.endLogSession();
+    const uploaded = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(uploaded.sessionId).toBe(saved.id);
+    expect(uploaded.entries).toEqual(JSON.parse(asyncStore[KEY])[0].entries);
+  } finally {
+    jest.useRealTimers();
+  }
 });

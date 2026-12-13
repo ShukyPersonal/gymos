@@ -41,46 +41,22 @@ export default function Speeder() {
   ]).current;
 
   useEffect(() => {
-    // Body shake (~0.4s cycle, mimics the CSS speeder keyframes)
-    const shake = Animated.loop(
-      Animated.parallel([
-        Animated.sequence([
-          Animated.timing(shakeX, { toValue: 2, duration: 60, useNativeDriver: true }),
-          Animated.timing(shakeX, { toValue: -2, duration: 60, useNativeDriver: true }),
-          Animated.timing(shakeX, { toValue: 1, duration: 60, useNativeDriver: true }),
-          Animated.timing(shakeX, { toValue: 3, duration: 60, useNativeDriver: true }),
-          Animated.timing(shakeX, { toValue: -2, duration: 60, useNativeDriver: true }),
-        ]),
-        Animated.sequence([
-          Animated.timing(shakeY, { toValue: -3, duration: 60, useNativeDriver: true }),
-          Animated.timing(shakeY, { toValue: 1, duration: 60, useNativeDriver: true }),
-          Animated.timing(shakeY, { toValue: -1, duration: 60, useNativeDriver: true }),
-          Animated.timing(shakeY, { toValue: 2, duration: 60, useNativeDriver: true }),
-          Animated.timing(shakeY, { toValue: -2, duration: 60, useNativeDriver: true }),
-        ]),
-        Animated.sequence([
-          Animated.timing(rot, { toValue: 1, duration: 60, useNativeDriver: true }),
-          Animated.timing(rot, { toValue: -1, duration: 60, useNativeDriver: true }),
-          Animated.timing(rot, { toValue: 0, duration: 60, useNativeDriver: true }),
-          Animated.timing(rot, { toValue: 1, duration: 60, useNativeDriver: true }),
-          Animated.timing(rot, { toValue: -1, duration: 60, useNativeDriver: true }),
-        ]),
-      ])
-    );
+    const sequence = (value, steps) => Animated.sequence(steps.map(toValue =>
+      Animated.timing(value, { toValue, duration: 60, useNativeDriver: true })
+    ));
+    const shake = Animated.loop(Animated.parallel([
+      sequence(shakeX, [2, -2, 1, 3, -2]),
+      sequence(shakeY, [-3, 1, -1, 2, -2]),
+      sequence(rot, [1, -1, 0, 1, -1]),
+    ]));
     shake.start();
 
     // Long fazers — horizontal speed lines whooshing right→left at different speeds
-    const cfgs = [
-      { idx: 0, dur: 600 },
-      { idx: 1, dur: 800 },
-      { idx: 2, dur: 600 },
-      { idx: 3, dur: 500 },
-    ];
-    const animations = cfgs.map(({ idx, dur }) => {
+    const animations = [600, 800, 600, 500].map((duration, idx) => {
       const anim = Animated.loop(
         Animated.timing(lines[idx], {
           toValue: -LINE_W,
-          duration: dur,
+          duration,
           easing: Easing.linear,
           useNativeDriver: true,
         })
@@ -99,10 +75,9 @@ export default function Speeder() {
 
   return (
     <View style={styles.container}>
-      <Animated.View style={[styles.line, { top: H * 0.20, transform: [{ translateX: lines[0] }] }]} />
-      <Animated.View style={[styles.line, { top: H * 0.40, transform: [{ translateX: lines[1] }] }]} />
-      <Animated.View style={[styles.line, { top: H * 0.60, transform: [{ translateX: lines[2] }] }]} />
-      <Animated.View style={[styles.line, { top: H * 0.80, transform: [{ translateX: lines[3] }] }]} />
+      {lines.map((translateX, index) => (
+        <Animated.View key={index} style={[styles.line, { top: H * (index + 1) / 5, transform: [{ translateX }] }]} />
+      ))}
 
       <Animated.View
         style={[

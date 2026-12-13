@@ -5,8 +5,7 @@
 //   2. push into an in-memory buffer for the current session
 //   3. schedule a debounced write to AsyncStorage
 //
-// We keep the last MAX_SESSIONS sessions worth of logs persisted, so the user can
-// share them with us after-the-fact when something looks wrong.
+// Keep recent sessions for crash recovery on the next launch.
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -49,10 +48,16 @@ function timestamp() {
 
 function scheduleFlush() {
   if (flushTimer || !currentSessionId) return;
-  flushTimer = setTimeout(() => {
-    flushTimer = null;
-    lastFlushPromise = lastFlushPromise.then(() => flushCurrent());
-  }, FLUSH_DEBOUNCE_MS);
+  flushTimer = setTimeout(flushNow, FLUSH_DEBOUNCE_MS);
+}
+
+function currentLogSession() {
+  return {
+    id: currentSessionId,
+    startedAt: new Date(parseInt(currentSessionId, 10)).toISOString(),
+    endedAt: new Date().toISOString(),
+    entries: [...inMemoryEntries],
+  };
 }
 
 async function flushCurrent() {
@@ -61,12 +66,7 @@ async function flushCurrent() {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
     let sessions = raw ? JSON.parse(raw) : [];
     const idx = sessions.findIndex(s => s.id === currentSessionId);
-    const session = {
-      id: currentSessionId,
-      startedAt: new Date(parseInt(currentSessionId, 10)).toISOString(),
-      endedAt: new Date().toISOString(),
-      entries: [...inMemoryEntries],
-    };
+    const session = currentLogSession();
     if (idx >= 0) sessions[idx] = session;
     else sessions.push(session);
     while (sessions.length > MAX_SESSIONS) sessions.shift();
@@ -176,12 +176,7 @@ export async function endLogSession() {
   log('logger', 'log session ended');
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
   await flushCurrent();
-  const sessionData = {
-    id: currentSessionId,
-    startedAt: new Date(parseInt(currentSessionId, 10)).toISOString(),
-    endedAt: new Date().toISOString(),
-    entries: [...inMemoryEntries],
-  };
+  const sessionData = currentLogSession();
   currentSessionId = null;
   inMemoryEntries = [];
   // Fire-and-forget upload to logs sheet
@@ -195,33 +190,4 @@ export function log(tag, message, data) {
   // eslint-disable-next-line no-console
   console.log(`[gymos:${tag}][${entry.ts}]`, message, data ?? '');
   scheduleFlush();
-}
-
-export function warn(tag, ...args) { log(tag, args.join(' ')); }
-
-export async function getAllLogSessions() {
-  try {
-    const raw = await AsyncStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-export async function clearAllLogs() {
-  try { await AsyncStorage.removeItem(STORAGE_KEY); } catch (_) {}
-}
-
-// Format all sessions as a single text blob for sharing
-export async function formatLogsForShare() {
-  const sessions = await getAllLogSessions();
-  if (sessions.length === 0) return 'No log sessions stored.';
-  return sessions.map(s => {
-    const header = `=== Session ${s.startedAt} → ${s.endedAt} (${s.entries.length} entries) ===`;
-    const lines = s.entries.map(e => {
-      const dataStr = e.data !== undefined ? ' ' + JSON.stringify(e.data) : '';
-      return `[${e.ts}][${e.tag}] ${e.message}${dataStr}`;
-    });
-    return [header, ...lines].join('\n');
-  }).join('\n\n');
 }

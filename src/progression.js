@@ -1,22 +1,13 @@
 import program from '../program.json';
 
+const exercises = program.blocks.flatMap(block => block.exercises);
+
 export function totalProgramSets() {
-  let total = 0;
-  for (const block of program.blocks) {
-    for (const ex of block.exercises) {
-      total += ex.sets;
-    }
-  }
-  return total;
+  return exercises.reduce((total, exercise) => total + exercise.sets, 0);
 }
 
 export function findExercise(id) {
-  for (const block of program.blocks) {
-    for (const ex of block.exercises) {
-      if (ex.id === id) return ex;
-    }
-  }
-  return null;
+  return exercises.find(exercise => exercise.id === id) ?? null;
 }
 
 // Training days share the same blocks and set counts; only the order differs.
@@ -338,7 +329,7 @@ function advancePendingSuperset(state, block) {
 }
 
 export function advance(state) {
-  const s = { ...state, sets: state.sets };
+  const s = { ...state };
   if (s.resumed_exercise_id) {
     const exercise = findExercise(s.resumed_exercise_id);
     // advance also previews the set before it is recorded for the notification.
@@ -390,6 +381,25 @@ export function advance(state) {
   }
 }
 
+// In a superset, skip only the selected set. For a solo exercise, skip
+// all its remaining sets. Keep the original state intact until confirmation.
+export function skipCurrentExercise(state) {
+  const exercise = currentExercise(state);
+  if (!exercise) return state;
+  const solo = currentBlock(state).type !== 'superset';
+  const sets = [...state.sets];
+  let next = { ...state, sets };
+  do {
+    sets.push({
+      exercise_id: exercise.id, set_num: next.set_num,
+      weight: null, reps: null, target_reps: null,
+      timestamp: new Date().toISOString(), skipped: true,
+    });
+    next = advance(next);
+  } while (solo && currentExercise(next)?.id === exercise.id);
+  return next;
+}
+
 export function isComplete(state) {
   return state.block_idx >= workoutBlocks(state).length && waitingExercises(state).length === 0;
 }
@@ -401,9 +411,7 @@ export function currentBlock(state) {
 }
 
 export function currentExercise(state) {
-  const block = currentBlock(state);
-  if (!block) return null;
-  return block.exercises[state.exercise_idx] || null;
+  return currentBlock(state)?.exercises[state.exercise_idx] ?? null;
 }
 
 export function getRestSeconds(state) {
@@ -420,16 +428,15 @@ export function summarizeSession(session) {
     byEx[s.exercise_id].push(s);
   }
 
-  const exercises = [];
-
-  for (const [exId, sets] of Object.entries(byEx)) {
-    const ex = findExercise(exId);
-    const done = sets.filter(s => !s.skipped);
-    const skipped = done.length === 0;
-    const repsStr = done.map(s => s.reps).join(', ');
-    const weight = done[0]?.weight ?? 0;
-    exercises.push({ name: ex.name, weight, repsStr, skipped, setsCount: sets.length, doneSets: done.length });
-  }
+  const exercises = Object.entries(byEx).map(([id, sets]) => {
+    const done = sets.filter(set => !set.skipped);
+    return {
+      name: findExercise(id).name,
+      weight: done[0]?.weight ?? 0,
+      repsStr: done.map(set => set.reps).join(', '),
+      skipped: done.length === 0,
+    };
+  });
 
   return { exercises, duration_min: session.duration_min, day: session.day ?? null };
 }

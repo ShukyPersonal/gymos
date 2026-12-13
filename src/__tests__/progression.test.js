@@ -61,3 +61,35 @@ describe('isFinalSet', () => {
     expect(JSON.stringify(s)).toBe(snapshot);
   });
 });
+
+describe('skipCurrentExercise', () => {
+  test('skips just one set in a superset and leaves the original workout intact', () => {
+    const before = state(0, 0, 1);
+    const next = prog.skipCurrentExercise(before);
+    expect(before.sets).toEqual([]);
+    expect(next.sets).toEqual([expect.objectContaining({
+      exercise_id: 'assisted_pullups', set_num: 1, skipped: true, weight: null, reps: null,
+    })]);
+    expect(prog.currentExercise(next).id).toBe('incline_bench_press');
+  });
+
+  test('skips the remaining solo sets and keeps the logged set in the summary', () => {
+    const first = { exercise_id: 'walking_lunges', set_num: 1, weight: 10, reps: 12, feel: 'ok' };
+    const before = { ...state(lastBlockIdx, lastExIdx, 2), sets: [first] };
+    const next = prog.skipCurrentExercise(before);
+    expect(before.sets).toEqual([first]);
+    expect(next.sets[0]).toEqual(first);
+    expect(next.sets.slice(1).map(s => [s.set_num, s.skipped])).toEqual([[2, true], [3, true]]);
+    expect(prog.isComplete(next)).toBe(true);
+    expect(prog.summarizeSession(next).exercises[0]).toMatchObject({ weight: 10, repsStr: '12', skipped: false });
+  });
+
+  test('skipping the last regular exercise still allows a deferred exercise to resume', () => {
+    const waiting_exercises = [{ block_idx: 0, exercise_idx: 0 }];
+    const next = prog.skipCurrentExercise({ ...state(lastBlockIdx, lastExIdx, 1), waiting_exercises });
+    expect(prog.isComplete(next)).toBe(false);
+    expect(prog.currentExercise(next)).toBeNull();
+    const resumed = prog.resumeWaitingExercise(next, 'assisted_pullups');
+    expect(prog.skipCurrentExercise(resumed).set_num).toBe(2);
+  });
+});
