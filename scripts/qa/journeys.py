@@ -146,18 +146,21 @@ def notification(title, action):
     items = wait(row, f"Missing notification {title}")
     if not find(action, items):
         tap(next(n for n in items if n["resource-id"].endswith("expand_button")))
-    visible(action)
-    snapshot("notification-" + action.split()[-1].replace("→", "skip"))
     button = visible(action)
+    snapshot("notification-" + action.split()[-1].replace("→", "skip"))
     if title == "Rest for ":
         # Android replaces the action views on each countdown tick. Use the
         # middle of a stable second so the tap cannot hit the row beneath.
         counter = device(textStartsWith=title, resourceId="android:id/title")
         previous = counter.get_text(timeout=3)
-        wait(lambda: counter.get_text(timeout=3) != previous, "Countdown stalled", 6)
-        time.sleep(.4)
-        button = visible(action)
-    tap(button)
+        deadline = time.monotonic() + 6
+        while counter.get_text(timeout=3) == previous:
+            assert time.monotonic() < deadline, "Countdown stalled"
+            time.sleep(.03)
+        time.sleep(.27)
+    # Send one touchscreen event without another slow hierarchy read.
+    x, y, right, bottom = bounds(button)
+    device.shell(f"input tap {(x+right)//2} {(y+bottom)//2}")
 
 
 def collapse():
