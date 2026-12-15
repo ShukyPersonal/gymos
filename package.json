@@ -7,7 +7,10 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "test": "jest"
+    "test": "jest",
+    "qa:check": "node scripts/release.js check",
+    "deploy:android": "node scripts/release.js update",
+    "build:android": "node scripts/release.js build"
   },
   "jest": {
     "preset": "jest-expo",

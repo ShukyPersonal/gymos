@@ -10,7 +10,7 @@
 # a real emulator and proves it actually reaches a usable screen.
 #
 # Usage:  ./scripts/boot-smoke.sh [avd_name]
-# Exit 0 = safe to ship. Non-zero = DO NOT SHIP.
+# Exit 0 = startup passed. Non-zero = DO NOT SHIP.
 set -uo pipefail
 
 AVD="${1:-gymos_api36}"
@@ -54,6 +54,7 @@ fi
 # ── 1b. Metro reachable (debug APK loads its JS bundle over adb reverse) ─────
 if ! curl -sI http://localhost:8081/status 2>/dev/null | head -1 | grep -q 200; then
   echo "  starting Metro…"
+  [[ "${GYMOS_QA:-}" != 1 ]] || fail "Isolated Metro is unavailable"
   nohup npx expo start --no-dev --minify --port 8081 >/tmp/boot-smoke-metro.log 2>&1 &
   for _ in $(seq 1 40); do
     curl -sI http://localhost:8081/status 2>/dev/null | head -1 | grep -q 200 && break
@@ -107,7 +108,7 @@ adb shell pidof "$PKG" >/dev/null 2>&1 || fail "process died during launch"
   fail "app never got past startup within ${BOOT_TIMEOUT}s (stuck on Loading — the 2026-07-30 regression)"
 }
 if adb logcat -d 2>/dev/null | grep -q "gymos:watchdog\]"; then
-  ok "app reached a screen — but VIA THE WATCHDOG (startup stalled; investigate)"
+  fail "startup stalled and needed the watchdog"
 else
   ok "app reached a usable screen normally"
 fi
@@ -128,4 +129,4 @@ fi
 ok "clean startup"
 
 echo ""
-echo "✅ BOOT SMOKE PASSED (API $API) — safe to ship."
+echo "✅ BOOT SMOKE PASSED (API $API)."

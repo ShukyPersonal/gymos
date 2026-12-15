@@ -238,3 +238,34 @@ test('a solo slot can take a later exercise, and an emptied block is skipped', (
   expect(keys).toHaveLength(29);
   expect(new Set(keys).size).toBe(29);
 });
+
+function resumeDragonFlag() {
+  const afterCurls = logCurrent({ day: 'B', block_idx: 1, exercise_idx: 0, set_num: 1, sets: [] });
+  return resumeWaitingExercise(cancelSwap(beginComeBackLater(afterCurls)), 'dragon_flag');
+}
+
+test('Day B switches during a resumed superset never replay the saved Hammer Curls set', () => {
+  let state = logCurrent(logCurrent(resumeDragonFlag()));
+  state = switchExercise(state, 'hammer_curls');
+  expect(state.set_num).toBe(2);
+  state = logCurrent(logCurrent(state));
+  state = switchExercise(JSON.parse(JSON.stringify(state)), 'dragon_flag');
+  expect(state.set_num).toBe(3);
+  state = logCurrent(state);
+  expect(currentExercise(state).id).toBe('hammer_curls');
+  expect(state.set_num).toBe(4);
+  state = logCurrent(state);
+  expect(currentExercise(state).id).toBe('assisted_pullups');
+  expect(waitingExercises(state)).toEqual([]);
+  expect(new Set(state.sets.map(s => s.exercise_id + '#' + s.set_num)).size).toBe(7);
+});
+
+test('finishing either half of a resumed superset leaves only unfinished sets', () => {
+  for (const first of ['hammer_curls', 'dragon_flag']) {
+    let state = switchExercise(resumeDragonFlag(), first);
+    for (let i = 0; i < 6; i++) state = logCurrent(state, i === 1);
+    expect(currentExercise(state).id).toBe('assisted_pullups');
+    expect(waitingExercises(state)).toEqual([]);
+    expect(new Set(state.sets.map(s => s.exercise_id + '#' + s.set_num)).size).toBe(7);
+  }
+});
