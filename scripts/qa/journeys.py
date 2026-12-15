@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 import re
-import sqlite3
+import shlex
 import subprocess
 import sys
 import time
@@ -34,15 +34,11 @@ def wait(read, message, seconds=18):
 
 
 def saved(key="gym_state"):
-    # Read a snapshot only. Never write into the app's database.
-    raw = adb("exec-out", "run-as", PKG, "cat", "databases/RKStorage")
-    db = sqlite3.connect(":memory:")
-    try:
-        db.deserialize(raw)
-        row = db.execute("SELECT value FROM catalystLocalStorage WHERE key=?", (key,)).fetchone()
-        return json.loads(row[0]) if row else None
-    finally:
-        db.close()
+    # Let SQLite hold a read lock. Copying a live DB file can mix two writes.
+    query = f"SELECT value FROM catalystLocalStorage WHERE key='{key}'"
+    raw = adb("shell", "run-as", PKG, "sqlite3", "-readonly", "-cmd",
+              shlex.quote(".timeout 3000"), "databases/RKStorage", shlex.quote(query))
+    return json.loads(raw) if raw.strip() else None
 
 
 def snapshot(name):
