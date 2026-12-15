@@ -61,7 +61,17 @@ def find(label, tree=None):
 
 
 def visible(label, seconds=18):
-    return wait(lambda: find(label), f"Missing {label}", seconds)
+    # On short screens, history and the countdown can push Log below the fold.
+    # Scroll the real view, then require the same controls and bounds as usual.
+    def locate():
+        tree = nodes()
+        item = find(label, tree)
+        if label in (LOG, "Done") and any(n["scrollable"] == "true" for n in tree):
+            if not item or bounds(item)[3] - bounds(item)[1] < 70:
+                device.swipe(.5, .72, .5, .27, duration=.32)
+                return None
+        return item
+    return wait(locate, f"Missing {label}", seconds)
 
 
 def tap(node, twice=False):
@@ -235,6 +245,8 @@ def workout(day):
     for index, (exercise, num) in enumerate(steps):
         name = exercise["name"]
         print(day, index+1, name, num, flush=True)
+        if not find(name) and device(scrollable=True).exists:
+            device.swipe(.5, .27, .5, .72, duration=.32)
         visible(name)
         visible(LOG)
         check_layout(nodes())
@@ -300,6 +312,8 @@ def alternatives():
     press("Undo set" if find("Undo set") else "↩ Undo set")
     visible("Assisted Pull-ups")
     assert not saved()["sets"]
+    if not find("Incline Bench"):
+        device.swipe(.5, .27, .5, .72, duration=.32)
     press("Incline Bench")
     visible("Incline Bench Press 30°")
     press("Pull-ups")

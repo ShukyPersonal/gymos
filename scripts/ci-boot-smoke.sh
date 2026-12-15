@@ -39,7 +39,7 @@ curl -fsS -o /dev/null --max-time 150 \
   "http://127.0.0.1:8081/index.bundle?platform=android&dev=false&minify=true"
 
 adb reverse tcp:18512 tcp:18512
-adb shell wm size 1080x2520
+adb shell wm size 1080x1920
 adb shell wm density 400
 GYMOS_QA=1 BOOT_TIMEOUT=90 bash ./scripts/boot-smoke.sh boot_smoke
 python scripts/qa/journeys.py "$OUT"
