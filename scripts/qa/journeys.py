@@ -148,7 +148,16 @@ def notification(title, action):
         tap(next(n for n in items if n["resource-id"].endswith("expand_button")))
     visible(action)
     snapshot("notification-" + action.split()[-1].replace("→", "skip"))
-    device(text=action).click(timeout=5)
+    button = visible(action)
+    if title == "Rest for ":
+        # Android replaces the action views on each countdown tick. Use the
+        # middle of a stable second so the tap cannot hit the row beneath.
+        counter = device(textStartsWith=title, resourceId="android:id/title")
+        previous = counter.get_text(timeout=3)
+        wait(lambda: counter.get_text(timeout=3) != previous, "Countdown stalled", 6)
+        time.sleep(.4)
+        button = visible(action)
+    tap(button)
 
 
 def collapse():
