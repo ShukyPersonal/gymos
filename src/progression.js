@@ -153,8 +153,9 @@ function landAfterDefer(state, vacated) {
 export function deferExercise(state) {
   if (!canDeferExercise(state)) return state;
   const vacated = { block_idx: state.block_idx, exercise_idx: state.exercise_idx };
+  const { switch_from, ...session } = state;
   return landAfterDefer({
-    ...state,
+    ...session,
     waiting_exercises: [...(state.waiting_exercises ?? []), vacated],
   }, vacated);
 }
@@ -237,9 +238,11 @@ export function resumeWaitingExercise(state, exerciseId) {
   if (state.return_cursor || state.swap_slot) return state;
   const waiting = waitingExercises(state).find(item => item.exercise.id === exerciseId);
   if (!waiting) return state;
+  const { switch_from, ...session } = state;
   const resumed = {
-    ...state,
+    ...session,
     return_cursor: {
+      switch_from,
       block_idx: state.block_idx,
       exercise_idx: state.exercise_idx,
       set_num: state.set_num,
@@ -283,7 +286,12 @@ export function switchExercise(state, exerciseId) {
   const nextSet = nextSetForExercise(state, exerciseId);
   if (nextSet === null) return state;
   const session = state.return_cursor?.block_idx === state.block_idx ? rejoinSuperset(state) : state;
-  return { ...session, exercise_idx: exerciseIdx, set_num: nextSet, flex_order: true };
+  const next = { ...session, exercise_idx: exerciseIdx, set_num: nextSet };
+  // A tap selects the upcoming set. Returning before logging cancels the
+  // selection, even if the workout was saved and restored between taps.
+  if (next.switch_from === exerciseId) delete next.switch_from;
+  else if (!session.flex_order) next.switch_from = session.switch_from ?? block.exercises[state.exercise_idx].id;
+  return next;
 }
 
 function advanceFlexibleSuperset(state, block) {
@@ -342,7 +350,9 @@ function advancePendingSuperset(state, block) {
 }
 
 export function advance(state) {
-  const s = { ...state };
+  const { switch_from, ...s } = state;
+  // Notifications call advance on a copy to preview a successful log.
+  if (switch_from) s.flex_order = true;
   if (s.resumed_exercise_id) {
     const exercise = findExercise(s.resumed_exercise_id);
     // advance also previews the set before it is recorded for the notification.
@@ -370,7 +380,10 @@ export function advance(state) {
 
   if (block.type === 'superset') {
     if (s.flex_order) return advanceFlexibleSuperset(s, block);
-    if (s.session_blocks || blockHasParked(s, s.block_idx)) return advancePendingSuperset(s, block);
+    // Skipping out of order can leave a gap in the normal set sequence.
+    if (s.session_blocks || blockHasParked(s, s.block_idx) || s.sets?.some(set => set.skipped)) {
+      return advancePendingSuperset(s, block);
+    }
     for (let i = s.exercise_idx + 1; i < block.exercises.length; i++) {
       if (s.set_num <= block.exercises[i].sets) {
         return { ...s, exercise_idx: i };
@@ -404,7 +417,8 @@ export function skipCurrentExercise(state) {
   if (!exercise) return state;
   const solo = currentBlock(state).type !== 'superset';
   const sets = [...state.sets];
-  let next = { ...state, sets };
+  const { switch_from, ...session } = state;
+  let next = { ...session, sets };
   do {
     sets.push({
       exercise_id: exercise.id, set_num: next.set_num,
