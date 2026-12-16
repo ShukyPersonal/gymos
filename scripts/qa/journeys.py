@@ -195,6 +195,16 @@ def diagnostics():
     return log
 
 
+def verify_bell(log):
+    # The timer and foreground notification can race. Each extra request
+    # must be suppressed, and the audio engine must start exactly once.
+    events = [line for line in log.splitlines() if "gymos:play-bell]" in line]
+    requests = sum("invoked" in line for line in events)
+    blocked = sum("already playing, skip duplicate" in line for line in events)
+    started = sum("sound created+playing" in line for line in events)
+    assert started == 1 and requests == 1 + blocked, (requests, blocked, started)
+
+
 def requests():
     if not REQUESTS.exists():
         return []
@@ -282,9 +292,7 @@ def workout(day):
             visible("Let's fucking go", seconds=70)
             assert time.monotonic() - started >= 44, "Rest ended early"
             snapshot("go")
-            log = diagnostics()
-            assert len(re.findall(r"gymos:play-bell\].*invoked", log)) == 1, "Expected one bell"
-            assert log.count("sound created+playing") == 1, "Audio did not start"
+            verify_bell(diagnostics())
         if day == "B" and index == 3:
             press(SKIP)
             wait(lambda: not find(SKIP), "Rest did not end")
