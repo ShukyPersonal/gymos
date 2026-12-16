@@ -4,7 +4,7 @@ My personal gym app. It runs a fixed workout program on my Android phone, tells 
 
 One user (me), one phone (Pixel 10). No server and no subscription. Workouts stay on the phone. A Google Sheet backup is optional.
 
-This file covers why the app exists, what I'm training for and how we got here.
+This file covers why the app exists, what I'm training for, and how to run it.
 
 ---
 
@@ -26,8 +26,8 @@ The gym apps I tried either did too much or couldn't get the rest bell right. Bu
 **Current phase: a cut (Sep 2026).** Keep strength and muscle while losing fat.
 
 - **Two lifting days a week**, Monday and Thursday. Surf class on Friday.
-- **About 45 minutes a session.** Supersets with short rests.
-- **The same lifts week to week.** I change the sets, order and rest time.
+- **About 45 minutes a session.** 26 sets, supersets with short rests.
+- **The same seven exercises.** I change sets, order and rest, but I don't add exercises.
 - **Keep progressing on the main lifts** even while cutting. Volume follows Dr. Mike Israetel / RP guidance: roughly 10 to 11 hard sets per muscle per session at most.
 - **Look after the surf.** Paddling works lats, triceps, rear and side delts and traps. So the Thursday session puts legs first and leaves the upper body fresher for Friday.
 
@@ -37,35 +37,34 @@ The gym apps I tried either did too much or couldn't get the rest bell right. Bu
 
 | Exercise | Last logged | Rep range | Notes |
 |---|---|---|---|
-| Incline Bench Press 30° | 28 kg × 10 | 6–10 | At the top of the range. Due to go to 30 kg |
+| Incline Bench Press 30° | 28 kg × 10 | 6–10 | At the top of the range |
 | Assisted Pull-ups | 14 kg assist × 10 | 8–12 | Less assist = harder. Machine steps are 7 kg |
 | Lateral Raises | 12 kg × 12 | 12–15 | |
 | Incline Chest Flyes 30° | 18 kg × 10 | 10–12 | |
 | Hammer Curls (60° incline) | 16 kg × 10 | 8–12 | |
 | Dragon Flag | bodyweight × 15 | 6–10 | Past the range. No weight to add, needs a harder variation |
-| Walking Lunges | 10 kg × 14 | 10 per leg | Due to go to 12 kg |
+| Hack Squat (machine) | no added weight × 4 | 4–8 | Added Oct 2026. Goes before the lunges |
+| Walking Lunges | 10 kg × 14 | 10 per leg | |
 
-Weights are per dumbbell. These numbers stayed the same from late July to mid September. At the time, the app filled in my last values and the "Log same" button in the notification logged them again.
+Weights are per dumbbell. These numbers stayed the same from late July to mid September. The app fills in the last values logged. It does not tell me to add weight.
 
 ---
 
 ## The program
 
-Both days use the same four blocks and 29 sets. Only the order changes. The full definition is in [program.json](program.json).
+Both days use the same four blocks and the same set counts. Only the order changes. The full definition is in [program.json](program.json).
 
 | Block | Exercises | Sets | Rest |
 |---|---|---|---|
 | Push/Pull (superset) | Assisted Pull-ups, Incline Bench 30° | 5 + 4 | 45 s |
 | Chest/Shoulders (superset) | Lateral Raises, Incline Flyes 30° | 4 + 3 | 30 s |
 | Biceps/Abs (superset) | Hammer Curls, Dragon Flag | 4 + 3 | 30 s |
-| Legs | Hack Squat, Walking Lunges | 3 + 3 | 90 s |
+| Legs | Hack Squat, then Walking Lunges | 3 + 3 | 90 s |
 
 - **Day A (Monday), upper body first:** Push/Pull → Chest/Shoulders → Biceps/Abs → Legs
 - **Day B (Thursday), legs first:** Legs → Biceps/Abs → Push/Pull → Chest/Shoulders
 
 The app picks the day by itself. The first workout of the week follows the weekday (Mon–Wed = A, Thu–Sun = B) and the next one gets the other day. A pill on the home screen lets me switch.
-
-I can switch between exercises in a superset. If the equipment is busy, I tap **Come back later** on any exercise that still has sets and the app saves my place. If another exercise in today's plan has not started, a picker can swap it into that slot. Just come back later leaves the plan unchanged. The rest screen and notification show the load for the next set. I can log and rate sets in the app or use the notification to log with the values already on the set screen.
 
 ---
 
@@ -89,11 +88,6 @@ I can switch between exercises in a superset. If the equipment is busy, I tap **
 | Oct 26 | The exercise pills are now tappable during a superset. If equipment is occupied, switch to the other exercise and keep logging its sets. Each exercise keeps its own next set, so you can return later without skipping. |
 | Nov 9 | Fixed missing Easy and OK labels in the set feedback buttons on Android. The colored dots and labels now render separately. |
 | Nov 9 | Repeating an exercise after a manual switch now uses the superset's normal rest timer: 45 seconds for Push/Pull and 30 seconds for the other supersets. |
-| Nov 22 | GitHub Actions runs the unit tests and an API 37 boot-smoke check. That job does not publish an update. |
-| Dec 4 | Come back later works on any unfinished exercise. A picker can swap in another exercise that has not started yet. |
-| Dec 6 | The rest countdown no longer sticks at 0 after Come back later. The extra set badge was removed from the workout header. |
-| Dec 9 | Exercise illustrations replaced with the approved set. |
-| Dec 9 | The logging screen pins the exercise and illustration at the top and the logger at the bottom. Rest sits in the gap. A rest that finishes on its own ends on the go box. |
 
 ### Lessons that cost weeks
 
@@ -128,8 +122,8 @@ React Native with Expo, built for Android through EAS. JavaScript-only changes s
 
 1. `npm install`
 2. `npm test`
-3. `app.json` has placeholder Expo owner and project id (`your-expo-account`, `your-eas-project-id`). Replace them with your own. The Android application id stays `com.ashuky.gymcoachapp`.
-4. Optional sheet backup: put your spreadsheet id in `sheets-script.gs` (it ships as `YOUR.SPREADSHEET.ID`), and replace the placeholder web app URL in `src/storage.js` and `src/logger.js`.
+3. `app.json` has the Expo owner and project id. The public copy replaces those with placeholders; use your own. The Android application id stays `com.ashuky.gymcoachapp`.
+4. Optional sheet backup: `sheets-script.gs` has the spreadsheet id, and `src/storage.js` and `src/logger.js` have the Apps Script web app URLs. The public copy replaces those with placeholders.
 5. `npx expo start`
 
-Built with Claude Code.
+A push to `main` can publish that public copy after both GitHub checks pass. Personal web app URLs, spreadsheet ids, and the Expo project id and owner are replaced, and `HANDOFF.md` is left out. The job skips unless the `GYMOS_DEPLOY_KEY` secret is set (a write deploy key for the public repo). It fails if any of those values are still present after the replacement.
