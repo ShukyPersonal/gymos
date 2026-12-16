@@ -262,6 +262,18 @@ export function returnFromWaitingExercise(state) {
   return { ...session, ...cursor };
 }
 
+// Switching back to the partner in the same superset puts both exercises
+// back in play. The saved return set can become stale as soon as we log it.
+function rejoinSuperset(state) {
+  const { return_cursor, ...session } = state;
+  return {
+    ...session,
+    flex_order: true,
+    waiting_exercises: (state.waiting_exercises ?? []).filter(item =>
+      item.displaced || item.block_idx !== state.block_idx || item.exercise_idx !== state.exercise_idx),
+  };
+}
+
 export function switchExercise(state, exerciseId) {
   const block = currentBlock(state);
   if (block?.type !== 'superset') return state;
@@ -270,7 +282,8 @@ export function switchExercise(state, exerciseId) {
   if (!state.return_cursor && isParkedSlot(state, state.block_idx, exerciseIdx)) return state;
   const nextSet = nextSetForExercise(state, exerciseId);
   if (nextSet === null) return state;
-  return { ...state, exercise_idx: exerciseIdx, set_num: nextSet, flex_order: true };
+  const session = state.return_cursor?.block_idx === state.block_idx ? rejoinSuperset(state) : state;
+  return { ...session, exercise_idx: exerciseIdx, set_num: nextSet, flex_order: true };
 }
 
 function advanceFlexibleSuperset(state, block) {
@@ -347,6 +360,9 @@ export function advance(state) {
     const exercise = block.exercises[s.exercise_idx];
     const nextSet = pendingSets(s, exercise).find(setNum => setNum !== s.set_num);
     if (nextSet !== undefined) return { ...s, set_num: nextSet };
+    if (block.type === 'superset' && s.return_cursor.block_idx === s.block_idx) {
+      return advanceFlexibleSuperset(rejoinSuperset(s), block);
+    }
     const waiting = (s.waiting_exercises ?? []).filter(item =>
       item.displaced || item.block_idx !== s.block_idx || item.exercise_idx !== s.exercise_idx);
     return returnFromWaitingExercise({ ...s, waiting_exercises: waiting });

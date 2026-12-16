@@ -21,7 +21,8 @@ jobs:
         run: node scripts/publish-gymos.js --check
 
       - run: npm ci
-      - run: npm test
+      - name: Unit tests
+        run: npm test
 
       # expo, expo-updates and jest-expo are pinned in package.json
       # (expo.install.exclude) so this workflow does not bump the SDK the

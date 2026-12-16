@@ -1,26 +1,10 @@
-# Boot smoke on a standard 2-core GitHub-hosted runner. Does not publish an
-# EAS update. Cache stays well under the 10 GB GitHub Free limit (one API 37.0
-# system image, one NDK, Gradle caches). Failure artifacts are a short log
-# tail and one screenshot, kept 3 days.
-name: Boot smoke
+name: Android QA
 
 on:
   workflow_dispatch:
   pull_request:
-    paths:
-      - "src/**"
-      - "App.js"
-      - "index.js"
-      - "android/**"
-      - "modules/**"
-      - "plugins/**"
-      - "package.json"
-      - "package-lock.json"
-      - "app.json"
-      - "scripts/boot-smoke.sh"
-      - "scripts/ci-assemble-debug.sh"
-      - "scripts/ci-boot-smoke.sh"
-      - ".github/workflows/boot-smoke.yml"
+  push:
+    branches: [main]
 
 concurrency:
   group: boot-smoke-${{ github.ref }}
@@ -32,7 +16,7 @@ permissions:
 jobs:
   boot-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       ANDROID_HOME: ${{ github.workspace }}/.android-sdk
       ANDROID_SDK_ROOT: ${{ github.workspace }}/.android-sdk
@@ -78,6 +62,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Android test driver
+        run: python -m pip install -r scripts/qa/requirements.txt
+
       - name: Assemble debug APK
         run: bash scripts/ci-assemble-debug.sh
 
@@ -96,7 +87,7 @@ jobs:
           sudo rm -rf /usr/local/lib/android/sdk
           df -h /
 
-      - name: Boot smoke on API 37
+      - name: Workout journeys on API 37
         uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
           api-level: "36"
@@ -115,11 +106,11 @@ jobs:
           disable-animations: "true"
           script: bash scripts/ci-boot-smoke.sh
 
-      - name: Upload failure evidence
-        if: failure()
+      - name: Upload Android QA evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: boot-smoke-failure
+          name: android-qa
           path: boot-smoke-artifacts
           retention-days: 3
           if-no-files-found: ignore

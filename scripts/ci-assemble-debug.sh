@@ -65,5 +65,6 @@ echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 
 cd android
 chmod +x ./gradlew
-./gradlew assembleDebug --no-daemon --stacktrace
+# Build the application and its dependencies without packaging standalone library archives.
+./gradlew :app:assembleDebug --no-daemon --stacktrace
 echo "APK: app/build/outputs/apk/debug/app-debug.apk"

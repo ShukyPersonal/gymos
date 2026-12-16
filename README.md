@@ -100,7 +100,7 @@ I can switch between exercises in a superset. If the equipment is busy, I tap **
 1. **Measure what the user sees. Don't infer it.** Three wrong diagnoses shipped because a log line or API seemed to prove something. For example, "the app opens" turned out to be a transparent helper screen flashing past.
 2. **A test that can't fail for the reason that matters is worse than no test.** One unit test checked a value I had written into my own mock.
 3. **Test on the Android version the phone actually runs.** The Android 14 emulator hid every background-execution and service-type bug the phone hit.
-4. **The emulator writes to the real Google Sheet.** Clear the app's data before testing.
+4. Use the [isolated Android QA suite](QA.md) for test workouts. A normal developer build can write to a live sheet.
 
 ---
 
@@ -119,6 +119,10 @@ I can switch between exercises in a superset. If the equipment is busy, I tap **
 React Native with Expo, built for Android through EAS. JavaScript-only changes ship over the air. Native changes need a new APK. A custom native module ([modules/gymos-widget](modules/gymos-widget)) runs the workout notification and the foreground service. Data lives in AsyncStorage and syncs to Google Sheets through an Apps Script webhook ([sheets-script.gs](sheets-script.gs)). Session logs upload to a separate sheet for debugging.
 
 ---
+
+## Android QA
+
+[GitHub runs the workout tests](QA.md) on pull requests and pushes to main. Use the checked release commands in [AGENTS.md](AGENTS.md) for Android builds and updates.
 
 ## Run it yourself
 
