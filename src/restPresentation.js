@@ -6,7 +6,7 @@
 //   fireworks  — full-screen explosion after the countdown reaches 0
 //   go         — the "let's go" box after that explosion finishes
 
-export const GO_LINES = ['LET\u2019S', 'FUCKING GO'];
+export const GO_LINES = ['LET\u2019S', 'FUCKING', 'GO'];
 
 export function phaseOf({ step, showExplosion, showGo }) {
   if (showExplosion) return 'fireworks';

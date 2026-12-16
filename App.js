@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
+import Svg, { Path } from 'react-native-svg';
 import {
   View, Text, TouchableOpacity, StyleSheet,
   ScrollView, Animated, StatusBar,
-  Platform, Alert, ActivityIndicator, Image, AppState, Modal, PixelRatio,
+  Platform, Alert, ActivityIndicator, Image, AppState, Modal,
 } from 'react-native';
 
 // With targetSdk 35+ Android enforces edge-to-edge: StatusBar.currentHeight
@@ -75,7 +76,7 @@ import { daysSinceLastLiftLabel } from './src/greeting';
 
 const C = {
   bg: '#FAFAFA', card: '#FFFFFF', primary: '#1A1A1A',
-  accent: '#2D7DD2', muted: '#888', border: '#E8E8E8',
+  accent: '#2D7DD2', action: '#1967B2', muted: '#888', border: '#E8E8E8',
 };
 
 // Set rating buttons. The id is what is saved on the set and synced to Sheets.
@@ -736,11 +737,13 @@ function AppInner() {
   }
 
   async function handleSwitchExercise(exerciseId) {
-    if (step !== 'WEIGHT' || !state || state.swap_slot) return;
+    if (!state || state.swap_slot || showExplosion) return;
     const next = switchExercise(state, exerciseId);
     if (next === state) return;
-    followCenter('leave-exercise');
+    // Only the upcoming exercise changes. The current rest owns its deadline and bell.
+    if (step === 'WEIGHT') followCenter('leave-exercise');
     await saveWorkoutPosition(next);
+    glog('exercise-switch', 'selected next exercise', { step, exerciseId, setNum: next.set_num });
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   }
 
@@ -994,7 +997,6 @@ function AppInner() {
   }
 
   // ── Workout screen ──
-  const fontScale = Math.max(1, PixelRatio.getFontScale?.() || 1);
   const ex = currentExercise(state);
   const block = currentBlock(state);
   const completedSets = state.sets.filter(s => !s.skipped).length;
@@ -1023,7 +1025,6 @@ function AppInner() {
     );
   }
   const bodyweight = ex.bodyweight === true;
-  const setup = nextSetSetup(ex, lastSetValuesRef.current[ex.id]);
   const returnBlock = state.return_cursor && blocksForDay(state.day)[state.return_cursor.block_idx];
   const ratingHistory = recentRatingsForExercise(history, state, ex.id);
   const hasRatings = ratingHistory.A.length > 0 || ratingHistory.B.length > 0;
@@ -1055,7 +1056,7 @@ function AppInner() {
                 const parked = !state.return_cursor && waiting.some(item => item.exercise.id === e.id);
                 const nextSet = parked ? null : nextSetForExercise(state, e.id);
                 const active = e.id === ex.id;
-                const disabled = step !== 'WEIGHT' || active || parked || nextSet === null;
+                const disabled = showExplosion || !!state.swap_slot || active || parked || nextSet === null;
                 const dots = setDots(e, state.sets);
                 const doneCount = dots.filter(Boolean).length;
                 const progressLabel = `${doneCount} of ${e.sets} sets done`;
@@ -1142,17 +1143,17 @@ function AppInner() {
           )}
         </Animated.View>
 
-        <View style={[styles.centerSlot, (showTimer || showGoBox) && { minHeight: Math.round(124 * fontScale), paddingVertical: 10 }]}>
+        <View style={[styles.centerSlot, (showTimer || showGoBox) && styles.centerActive]}>
           {showTimer && (
             <ParticleTimer
-              height={104}
+              height={128}
               totalSecs={restTotal}
               secsLeft={restSecsLeft}
               onSkip={() => skipRest('skipped')}
             />
           )}
           {showGoBox && (
-            <ParticleTimer height={104} mode="go" totalSecs={0} secsLeft={0} />
+            <ParticleTimer height={128} mode="go" totalSecs={0} secsLeft={0} />
           )}
         </View>
 
@@ -1170,24 +1171,12 @@ function AppInner() {
 
           <View style={styles.secondaryRow}>
             {deferrable && (
-              <TouchableOpacity
-                accessibilityRole="button"
-                style={[styles.secondaryBtn, styles.undoBtn]}
-                onPress={() => runWorkoutAction(handleComeBackLater)}
-              >
-                <Text style={[styles.undoBtnText, styles.secondaryLabel]}>Come back later →</Text>
-              </TouchableOpacity>
+              <WorkoutAction icon="later" label="Come back later" onPress={() => runWorkoutAction(handleComeBackLater)} />
             )}
-            <TouchableOpacity accessibilityRole="button" onPress={() => runWorkoutAction(skipExercise)} style={styles.secondaryBtn}>
-              <Text style={[styles.skipExerciseText, styles.secondaryLabel]}>Skip exercise</Text>
-            </TouchableOpacity>
+            <WorkoutAction icon="skip" label="Skip exercise" onPress={() => runWorkoutAction(skipExercise)} />
             {previousState
-              ? <TouchableOpacity accessibilityRole="button" onPress={() => runWorkoutAction(undoLastSet)} style={[styles.secondaryBtn, styles.undoBtn]}>
-                  <Text style={[styles.undoBtnText, styles.secondaryLabel]}>↩ Undo set</Text>
-                </TouchableOpacity>
-              : <TouchableOpacity accessibilityRole="button" onPress={confirmEndSession} style={styles.secondaryBtn}>
-                  <Text style={[styles.endSessionText, styles.secondaryLabel]}>End session</Text>
-                </TouchableOpacity>
+              ? <WorkoutAction icon="undo" label="Undo set" onPress={() => runWorkoutAction(undoLastSet)} />
+              : <WorkoutAction icon="end" label="End session" onPress={confirmEndSession} />
             }
           </View>
 
@@ -1195,8 +1184,7 @@ function AppInner() {
             <View style={styles.inputRow}>
               {!bodyweight && (
                 <View style={styles.inputCol}>
-                  <Text style={styles.question}>Weight</Text>
-                  <Text style={styles.unit}>{setup.unit}</Text>
+                  <Text style={styles.question}>{ex.assist_mode ? 'Assist (kg)' : 'Weight'}</Text>
                   <PlusMinusInput
                     value={inputWeight}
                     onChange={setInputWeight}
@@ -1206,8 +1194,7 @@ function AppInner() {
                 </View>
               )}
               <View style={styles.inputCol}>
-                <Text style={styles.question}>Reps</Text>
-                <Text style={styles.unit}>{ex.rep_unit || ' '}</Text>
+                <Text style={styles.question}>{ex.rep_unit ? `Reps ${ex.rep_unit}` : 'Reps'}</Text>
                 <PlusMinusInput
                   value={inputReps}
                   onChange={setInputReps}
@@ -1261,6 +1248,26 @@ export default function App() {
     <SafeAreaProvider>
       <ErrorBoundary><AppInner /></ErrorBoundary>
     </SafeAreaProvider>
+  );
+}
+
+const ACTION_PATHS = {
+  later: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2',
+  skip: 'M5 5l10 7-10 7z M19 5v14',
+  undo: 'M9 5L3 11l6 6 M3 11h11a6 6 0 0 1 6 6v2',
+  end: 'M5 5h14v14H5z',
+};
+
+function WorkoutAction({ icon, label, onPress }) {
+  return (
+    <TouchableOpacity accessibilityRole="button" accessibilityLabel={label}
+      style={styles.workoutAction} hitSlop={{ top: 6, bottom: 6 }} onPress={onPress}>
+      <Svg width={15} height={15} viewBox="0 0 24 24" pointerEvents="none">
+        <Path d={ACTION_PATHS[icon]} fill="none" stroke={C.action} strokeWidth={2}
+          strokeLinecap="round" strokeLinejoin="round" />
+      </Svg>
+      <Text style={styles.secondaryLabel}>{label}</Text>
+    </TouchableOpacity>
   );
 }
 
@@ -1525,6 +1532,7 @@ const styles = StyleSheet.create({
   workoutScreen: { flexGrow: 1, paddingHorizontal: 16, paddingTop: 12 },
   topGroup: {},
   centerSlot: { flexGrow: 1, justifyContent: 'center', alignItems: 'stretch' },
+  centerActive: { paddingTop: 6 },
   bottomBlock: {},
   supersetRow: { flexDirection: 'row', gap: 8, marginBottom: 0 },
   supersetPill: {
@@ -1575,7 +1583,6 @@ const styles = StyleSheet.create({
   question: { fontSize: 16, fontWeight: '600', color: C.primary, marginBottom: 2 },
   inputRow: { flexDirection: 'row', gap: 12 },
   inputCol: { flex: 1, minWidth: 0 },
-  unit: { fontSize: 14, fontWeight: '400', color: C.muted },
   primaryBtn: {
     backgroundColor: C.primary, borderRadius: 12,
     paddingVertical: 12, alignItems: 'center', marginTop: 8,
@@ -1586,14 +1593,17 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center', marginTop: 12,
   },
   logSetBtnText: { color: '#FFF', fontSize: 17, fontWeight: '700' },
-  secondaryRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+  secondaryRow: { flexDirection: 'row', gap: 6, paddingVertical: 6 },
+  workoutAction: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4,
+    flexGrow: 1, flexShrink: 1, paddingHorizontal: 5, paddingVertical: 5, minHeight: 34,
+    borderWidth: 1, borderRadius: 9, borderColor: C.accent, backgroundColor: C.card,
+  },
   secondaryBtn: {
     flex: 1, paddingVertical: 11, paddingHorizontal: 2, alignItems: 'center', justifyContent: 'center',
     borderRadius: 10, borderWidth: 1, borderColor: C.border, backgroundColor: C.card,
   },
-  secondaryLabel: { textAlign: 'center', fontSize: 12 },
-  skipExerciseText: { color: '#444', fontSize: 12, fontWeight: '500' },
-  endSessionText: { color: C.muted, fontSize: 12, fontWeight: '400' },
+  secondaryLabel: { flexShrink: 1, textAlign: 'center', fontSize: 12, fontWeight: '600', color: C.action },
   undoBtn: { borderColor: C.accent },
   undoBtnText: { color: C.accent, fontSize: 14, fontWeight: '600' },
   backWaitingBtn: { flexGrow: 0, flexBasis: 'auto', width: '100%', marginBottom: 8 },
