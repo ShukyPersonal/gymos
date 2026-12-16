@@ -247,6 +247,13 @@ def verify_sets(rows, expected):
     assert all(s["reps"] == 1 and not s["skipped"] for s in rows)
 
 
+def exercise_title(name):
+    # Logging and undo can leave the viewport at the bottom of the form.
+    if not find(name) and device(scrollable=True).exists:
+        device.swipe(.5, .27, .5, .72, duration=.32)
+    visible(name)
+
+
 def workout(day):
     start(day)
     steps = list(plan(day))
@@ -255,9 +262,7 @@ def workout(day):
     for index, (exercise, num) in enumerate(steps):
         name = exercise["name"]
         print(day, index+1, name, num, flush=True)
-        if not find(name) and device(scrollable=True).exists:
-            device.swipe(.5, .27, .5, .72, duration=.32)
-        visible(name)
+        exercise_title(name)
         visible(LOG)
         check_layout(nodes())
         if index == 0:
@@ -310,7 +315,7 @@ def alternatives():
     snapshot("picker")
     press("Just come back later")
     press("Resume Assisted Pull-ups, 5 sets left")
-    visible("Assisted Pull-ups")
+    exercise_title("Assisted Pull-ups")
     reps()
     press("Easy")
     press(LOG)
@@ -318,22 +323,20 @@ def alternatives():
     visible(SKIP)
     press(SKIP)
     press("Undo set" if find("Undo set") else "↩ Undo set")
-    visible("Assisted Pull-ups")
-    assert not saved()["sets"]
-    if not find("Incline Bench"):
-        device.swipe(.5, .27, .5, .72, duration=.32)
+    exercise_title("Assisted Pull-ups")
+    wait(lambda: not saved()["sets"], "Undo did not remove the set")
     press("Incline Bench")
-    visible("Incline Bench Press 30°")
+    exercise_title("Incline Bench Press 30°")
     press("Pull-ups")
-    visible("Assisted Pull-ups")
+    exercise_title("Assisted Pull-ups")
     state = saved()
     assert not state.get("waiting_exercises") and not state.get("return_cursor")
     press("Come back later" if find("Come back later") else "Come back later →")
     device(descriptionStartsWith="Swap in Lateral Raises").click(timeout=10)
-    visible("Lateral Raises (standing)")
+    exercise_title("Lateral Raises (standing)")
     snapshot("swapped")
     press("Skip exercise")
-    visible("Incline Bench Press 30°")
+    exercise_title("Incline Bench Press 30°")
     rows = expect_count(1)
     assert all(s["skipped"] and s["exercise_id"] == "lateral_raises" for s in rows)
 
