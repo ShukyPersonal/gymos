@@ -140,7 +140,8 @@ test('swaps a later exercise into the busy slot and does not log it twice', () =
   expect(swapInExercise(state, 'incline_flyes')).toBe(state);
 
   const switched = switchExercise(state, 'assisted_pullups');
-  expect(switched.flex_order).toBe(true);
+  expect(switched.flex_order).toBe(false);
+  expect(logCurrent(switched).flex_order).toBe(true);
   expect(currentExercise(switched).id).toBe('assisted_pullups');
   expect(logCurrent(switched).set_num).toBe(switched.set_num + 1);
   expect(currentExercise(logCurrent(switched)).id).toBe('assisted_pullups');

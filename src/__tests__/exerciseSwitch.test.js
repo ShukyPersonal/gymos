@@ -85,3 +85,39 @@ test('the final set still opens the workout summary after a switch', () => {
   expect(progression.isFinalSet(state)).toBe(true);
   expect(progression.isComplete(logCurrent(state))).toBe(true);
 });
+
+test.each([['A', 0], ['B', 2]])('Day %s keeps alternating after a switch back before logging', (day, block_idx) => {
+  let state = { day, block_idx, exercise_idx: 0, set_num: 1, sets: [] };
+  for (let i = 0; i < 4; i++) state = logCurrent(state);
+  const preview = progression.switchExercise(state, 'incline_bench_press');
+  expect(preview).toMatchObject({ exercise_idx: 1, set_num: 3 });
+  // The app persists each tap, even when the notification previews the next set.
+  progression.advance(preview);
+  state = progression.switchExercise(JSON.parse(JSON.stringify(preview)), 'assisted_pullups');
+  expect(state.sets).toHaveLength(4);
+  for (let i = 0; i < 5; i++) state = logCurrent(state);
+  expect(state.sets.slice(4).map(s => [s.exercise_id, s.set_num])).toEqual([
+    ['assisted_pullups', 3], ['incline_bench_press', 3],
+    ['assisted_pullups', 4], ['incline_bench_press', 4], ['assisted_pullups', 5],
+  ]);
+  expect(state.block_idx).toBe(block_idx + 1);
+});
+
+test('switching back to the second exercise restores alternation, even after repeated taps', () => {
+  const start = logCurrent({ day: 'A', block_idx: 0, exercise_idx: 0, set_num: 1, sets: [] });
+  let state = start;
+  for (let i = 0; i < 2; i++) {
+    state = progression.switchExercise(state, 'assisted_pullups');
+    state = progression.switchExercise(state, 'incline_bench_press');
+  }
+  expect(logCurrent(state)).toEqual(logCurrent(start));
+});
+
+test('skipping a newly selected set keeps the partner pending and never replays the skip', () => {
+  let state = { day: 'A', block_idx: 0, exercise_idx: 0, set_num: 1, sets: [] };
+  state = progression.skipCurrentExercise(progression.switchExercise(state, 'incline_bench_press'));
+  expect(state).toMatchObject({ exercise_idx: 0, set_num: 1 });
+  for (let i = 0; i < 8; i++) state = logCurrent(state);
+  expect(new Set(state.sets.map(s => s.exercise_id + '#' + s.set_num)).size).toBe(9);
+  expect(state.block_idx).toBe(1);
+});

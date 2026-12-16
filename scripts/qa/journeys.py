@@ -263,6 +263,17 @@ def workout(day):
         name = exercise["name"]
         print(day, index+1, name, num, flush=True)
         exercise_title(name)
+        if day == "A" and exercise["id"] == "assisted_pullups" and num == 3:
+            # Switch away and back without logging. The next iteration must
+            # still present bench set 3 after this pull-up set.
+            press(SKIP)
+            wait(lambda: not find(SKIP), "Rest did not end")
+            press("Incline Bench")
+            exercise_title("Incline Bench Press 30°")
+            press("Pull-ups")
+            exercise_title(name)
+            verify_sets(saved()["sets"], expected)
+            snapshot("switch-back")
         visible(LOG)
         check_layout(nodes())
         if index == 0:
