@@ -26,3 +26,15 @@ def notification_titles(hierarchy):
                 titles.append(item["text"])
                 break
     return titles
+
+
+def shade_is_open(hierarchy):
+    # Clear all sits below the fold when System UI posts extra rows, so an
+    # open shade can lack that footer. The stack scroller is the shade itself.
+    xml = hierarchy if isinstance(hierarchy, str) else ElementTree.tostring(hierarchy, encoding="unicode")
+    return (
+        "com.android.systemui:id/notification_stack_scroller" in xml
+        or "com.android.systemui:id/scrim_notifications" in xml
+        or "com.android.systemui:id/dismiss_text" in xml
+        or ">Clear all<" in xml
+    )

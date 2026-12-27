@@ -13,7 +13,7 @@ import uiautomator2 as u2
 from PIL import Image, ImageChops
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from notification_shade import find_notification_row, notification_titles
+from notification_shade import find_notification_row, notification_titles, shade_is_open as shade_xml_is_open
 
 OUT = Path(sys.argv[1])
 PROGRAM = json.loads((Path(__file__).resolve().parents[2] / "program.json").read_text())
@@ -176,8 +176,7 @@ def expect_count(count):
 
 
 def shade_is_open():
-    xml = shade_hierarchy()
-    return "com.android.systemui:id/dismiss_text" in xml or ">Clear all<" in xml
+    return shade_xml_is_open(shade_hierarchy())
 
 
 def open_shade():
