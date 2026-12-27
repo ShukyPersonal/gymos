@@ -9,6 +9,7 @@
     "web": "expo start --web",
     "test": "jest",
     "qa:check": "node scripts/release.js check",
+    "ota:gate": "node scripts/ota-gate.js",
     "deploy:android": "node scripts/release.js update",
     "build:android": "node scripts/release.js build"
   },
@@ -22,6 +23,7 @@
     "@notifee/react-native": "^9.1.8",
     "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~54.0.33",
+    "expo-asset": "12.0.14",
     "expo-av": "^16.0.8",
     "expo-haptics": "~15.0.8",
     "expo-keep-awake": "~15.0.8",

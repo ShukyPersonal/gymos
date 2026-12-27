@@ -49,4 +49,4 @@ function release(mode, message, run = command) {
 }
 
 if (require.main === module) release(process.argv[2], process.argv[3]);
-module.exports = { release };
+module.exports = { release, requireChecks };

@@ -47,9 +47,16 @@ const PATTERNS = [
   },
 ];
 
+// Keep the second athlete anonymous in the public example and its filenames.
+const SECOND_ATHLETE = ['alo', 'na'].join('');
+function anonymous(text) {
+  return text.replace(new RegExp(SECOND_ATHLETE, 'gi'), name => name === name.toUpperCase() ? 'PARTNER'
+    : name[0] === name[0].toUpperCase() ? 'Partner' : 'partner');
+}
+
 function sanitizeText(text) {
-  return String(text)
-    .replace(new RegExp('https?://' + ['script', 'google', 'com'].join('\\.') + '\\S*', 'gi'), 'https://example.com/apps-script')
+  return anonymous(String(text))
+    .replace(new RegExp('https?://' + ['script', 'google', 'com'].join('\\.') + "[^\\s'\"`]*", 'gi'), 'https://example.com/apps-script')
     .replace(new RegExp('AKfycb[0-9A-Za-z_\\-]{10,}', 'g'), 'YOUR_APPS_SCRIPT_ID')
     .replace(new RegExp('(' + ['docs', 'google', 'com'].join('\\.') + '/spreadsheets/d/)[A-Za-z0-9_\\-]{10,}', 'gi'), '$1YOUR.SPREADSHEET.ID')
     .replace(/((?:SS_ID|SHEET_ID|SPREADSHEET_ID)\s*=\s*['"])[A-Za-z0-9_-]{20,}(['"])/g, "$1YOUR.SPREADSHEET.ID$2")
@@ -100,12 +107,12 @@ function stagePublicTree(root, outDir, files) {
     if (isPrivate(file)) continue;
     const src = path.join(root, file);
     if (!fs.existsSync(src) || !fs.statSync(src).isFile()) continue;
-    const dest = path.join(outDir, file);
+    const dest = path.join(outDir, anonymous(file));
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     const bytes = fs.readFileSync(src);
     if (BINARY.test(file) || bytes.includes(0)) fs.writeFileSync(dest, bytes);
     else fs.writeFileSync(dest, sanitizeText(bytes.toString('utf8')));
-    published.push(file);
+    published.push(anonymous(file));
   }
   return published;
 }

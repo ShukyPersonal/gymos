@@ -64,6 +64,7 @@ export function buildSessionRows(session) {
     session.day ?? '',
     set.feel ?? '',
     id,
+    ...(session.profile === 'partner' ? [set.duration_sec ?? '', set.distance_km ?? ''] : []),
   ]));
 }
 

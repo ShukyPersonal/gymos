@@ -25,6 +25,8 @@ expo-env.d.ts
 npm-debug.*
 yarn-debug.*
 yarn-error.*
+__pycache__/
+*.pyc
 
 # macOS
 .DS_Store
@@ -46,4 +48,5 @@ boot-smoke-artifacts/
 *.aab
 modules/*/android/build/
 modules/*/android/.gradle/
+
 .env

@@ -1,18 +1,9 @@
-// What the logging screen shows in the gap between the exercise and the
-// logger. App.js applies these transitions; the tests pin them.
-//
-//   idle       — empty gap
-//   rest       — countdown
-//   fireworks  — full-screen explosion after the countdown reaches 0
-//   go         — the "let's go" box after that explosion finishes
+// Every set is ready by default. A natural timeout adds a short burst over GO.
+export const GO_TEXT = 'LET’S FUCKING GO';
 
-export const GO_LINES = ['LET\u2019S', 'FUCKING', 'GO'];
-
-export function phaseOf({ step, showExplosion, showGo }) {
+export function phaseOf({ step, showExplosion }) {
   if (showExplosion) return 'fireworks';
-  if (step === 'REST') return 'rest';
-  if (showGo) return 'go';
-  return 'idle';
+  return step === 'REST' ? 'rest' : 'go';
 }
 
 function center(phase, extra) {
@@ -20,7 +11,7 @@ function center(phase, extra) {
     phase,
     showTimer: phase === 'rest',
     showFireworks: phase === 'fireworks',
-    showGo: phase === 'go',
+    showGo: phase !== 'rest',
     ...extra,
   };
 }
@@ -39,11 +30,9 @@ export function nextCenterAfter(event, phase) {
       if (phase !== 'fireworks') return center(phase, { endRestEarly: false });
       return center('go', { endRestEarly: false });
     case 'rest-skip':
-      return center('idle', { endRestEarly: phase === 'rest' || phase === 'fireworks' });
     case 'log-set':
-      return center('idle', { endRestEarly: phase === 'rest' || phase === 'fireworks' });
     case 'leave-exercise':
-      return center('idle', { endRestEarly: phase === 'rest' || phase === 'fireworks' });
+      return center('go', { endRestEarly: phase !== 'go' });
     default:
       throw new Error(`unknown rest presentation event ${event}`);
   }

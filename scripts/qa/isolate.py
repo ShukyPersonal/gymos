@@ -6,7 +6,7 @@ import sys
 root = Path(sys.argv[1]).resolve()
 if root.name != "gymos-qa" or (root / ".git").exists():
     sys.exit("Use a disposable gymos-qa source copy.")
-for name, key, route in (("storage", "SHEETS", "workouts"), ("logger", "LOGS", "logs")):
+for name, key, route in (("storage", "SHEETS", "workouts"), ("logger", "LOGS", "logs"), ("backup", "PARTNER", "partner/")):
     path = root / "src" / f"{name}.js"
     text, count = re.subn(
         rf"^export const {key}_WEBHOOK = [^;\n]+;$",

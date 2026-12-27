@@ -27,7 +27,11 @@ export function dayOfSession(session) {
 
 // The week's first session follows the weekday; a later session in the same
 // week gets the other day.
-export function pickTrainingDay(history, now = new Date()) {
+export function pickTrainingDay(history, now = new Date(), profile) {
+  if (profile === 'partner') {
+    const last = [...history].reverse().find(s => s.day && s.sets?.some(set => !set.skipped));
+    return last?.day === 'A' ? 'B' : 'A';
+  }
   const start = weekStart(now).getTime();
   const end = now.getTime();
   const thisWeek = history

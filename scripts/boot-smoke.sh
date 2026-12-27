@@ -90,7 +90,7 @@ reached=""
 for _ in $(seq 1 "$BOOT_TIMEOUT"); do
   # A screen was reached. `watchdog` counts as reached-but-degraded and is
   # reported separately below — it means startup stalled and we fell back.
-  if adb logcat -d 2>/dev/null | grep -qE "gymos:(restore|session|watchdog)\]"; then
+  if adb logcat -d 2>/dev/null | grep -qE "gymos:(profile|restore|session|watchdog)\]"; then
     reached=1; break
   fi
   if adb logcat -d 2>/dev/null | grep -qE "FATAL EXCEPTION|AndroidRuntime: Process: $PKG"; then

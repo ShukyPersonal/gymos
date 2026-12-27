@@ -1,24 +1,26 @@
-import program from '../program.json';
+import primaryProgram from '../program.json';
+import partner from './partnerProgram';
 
-const exercises = program.blocks.flatMap(block => block.exercises);
+const programFor = profile => profile === 'partner' ? partner : primaryProgram;
 
-export function totalProgramSets() {
-  return exercises.reduce((total, exercise) => total + exercise.sets, 0);
+export function totalProgramSets(dayId, profile) {
+  return blocksForDay(dayId, profile).flatMap(block => block.exercises)
+    .reduce((total, exercise) => total + exercise.sets, 0);
 }
 
-export function findExercise(id) {
-  return exercises.find(exercise => exercise.id === id) ?? null;
+export function findExercise(id, profile) {
+  return programFor(profile).blocks.flatMap(block => block.exercises)
+    .find(exercise => exercise.id === id) ?? null;
 }
 
-// Training days share the same blocks and set counts; only the order differs.
-// A state saved before Day A/B existed has no `day` and falls back to the
-// first day.
-export function findDay(dayId) {
-  return program.days.find(d => d.id === dayId) || program.days[0];
+export function findDay(dayId, profile) {
+  const { days } = programFor(profile);
+  return days.find(d => d.id === dayId) || days[0];
 }
 
-export function blocksForDay(dayId) {
-  return findDay(dayId).block_order.map(id => program.blocks.find(b => b.id === id));
+export function blocksForDay(dayId, profile) {
+  const { blocks } = programFor(profile);
+  return findDay(dayId, profile).block_order.map(id => blocks.find(b => b.id === id));
 }
 
 function pendingSets(state, exercise) {
@@ -34,7 +36,7 @@ function pendingSets(state, exercise) {
 // is the workout order, including states saved before swapping existed.
 function workoutBlocks(state) {
   if (state?.session_blocks) return state.session_blocks;
-  return blocksForDay(state?.day);
+  return blocksForDay(state?.day, state?.profile);
 }
 
 // A parked exercise still sits in its block until a swap replaces it.
@@ -50,8 +52,8 @@ function blockHasParked(state, blockIdx) {
     !item.displaced && item.block_idx === blockIdx);
 }
 
-function blockContaining(exerciseId) {
-  for (const block of program.blocks) {
+function blockContaining(exerciseId, state) {
+  for (const block of blocksForDay(state.day, state.profile)) {
     if (block.exercises.some(ex => ex.id === exerciseId)) return block;
   }
   return null;
@@ -60,10 +62,10 @@ function blockContaining(exerciseId) {
 // Resuming an exercise that was swapped out of its block is a one-exercise
 // interruption. Rest stays the rest that block used between its own sets.
 function resumedBlock(state) {
-  const exercise = findExercise(state.resumed_exercise_id);
-  const origin = blockContaining(state.resumed_exercise_id);
+  const exercise = findExercise(state.resumed_exercise_id, state.profile);
+  const origin = blockContaining(state.resumed_exercise_id, state);
   if (!exercise || !origin) return null;
-  const rest = origin.type === 'superset'
+  const rest = origin.type === 'superset' && state.profile !== 'partner'
     ? (origin.rest_between_exercises_sec || 60)
     : (origin.rest_between_sets_sec || 90);
   return {
@@ -91,7 +93,7 @@ export function waitingExercises(state) {
   const blocks = workoutBlocks(state);
   return (state.waiting_exercises ?? []).flatMap(position => {
     const slot = blocks[position.block_idx]?.exercises?.[position.exercise_idx];
-    const exercise = position.displaced ? findExercise(position.exercise_id) : slot;
+    const exercise = position.displaced ? findExercise(position.exercise_id, state.profile) : slot;
     if (!exercise) return [];
     const sets = pendingSets(state, exercise);
     if (!sets.length) return [];
@@ -354,7 +356,7 @@ export function advance(state) {
   // Notifications call advance on a copy to preview a successful log.
   if (switch_from) s.flex_order = true;
   if (s.resumed_exercise_id) {
-    const exercise = findExercise(s.resumed_exercise_id);
+    const exercise = findExercise(s.resumed_exercise_id, state.profile);
     // advance also previews the set before it is recorded for the notification.
     const nextSet = pendingSets(s, exercise).find(setNum => setNum !== s.set_num);
     if (nextSet !== undefined) return { ...s, set_num: nextSet };
@@ -441,12 +443,22 @@ export function currentBlock(state) {
 }
 
 export function currentExercise(state) {
-  return currentBlock(state)?.exercises[state.exercise_idx] ?? null;
+  const exercise = currentBlock(state)?.exercises[state.exercise_idx] ?? null;
+  // A swap in an older session saved a copy of the timed walk.
+  if (exercise?.id === 'walk' && state.profile === 'partner' && exercise.duration_sec) {
+    return findExercise('walk', 'partner');
+  }
+  return exercise;
 }
 
-export function getRestSeconds(state) {
+export function getRestSeconds(state, next = advance(state)) {
   const block = currentBlock(state);
   if (!block) return 60;
+  if (state.profile === 'partner') {
+    const sameExercise = currentExercise(state)?.id === currentExercise(next)?.id;
+    const nextRound = state.block_idx === next.block_idx && next.set_num > state.set_num;
+    return sameExercise || nextRound ? block.rest_between_sets_sec : (block.rest_between_exercises_sec ?? 60);
+  }
   if (block.type !== 'superset') return block.rest_between_sets_sec || 90;
   return block.rest_between_exercises_sec || 60;
 }
@@ -461,8 +473,11 @@ export function summarizeSession(session) {
   const exercises = Object.entries(byEx).map(([id, sets]) => {
     const done = sets.filter(set => !set.skipped);
     return {
-      name: findExercise(id).name,
+      name: findExercise(id, session.profile)?.name ?? id,
       weight: done[0]?.weight ?? 0,
+      ...(done[0]?.distance_km != null ? { distance_km: done[0].distance_km } : {}),
+      times: done.filter(set => set.duration_sec).map(set => set.duration_sec),
+      unit: findExercise(id, session.profile)?.unit,
       repsStr: done.map(set => set.reps).join(', '),
       skipped: done.length === 0,
     };

@@ -89,6 +89,14 @@ describe('scheduleRestEndBell', () => {
 });
 
 describe('cancelAllPendingBells', () => {
+  test('reset after relaunch also cancels the original timed exercise alarm', async () => {
+    const deadline = Date.now() + 60000;
+    const id = await bell.scheduleRestEndBell(60, 'Mat Abs', deadline);
+    bell._resetForTests();
+    bell.rememberTimedBell(deadline);
+    await bell.cancelAllPendingBells();
+    expect(notifeeMod.__cancelCalls).toEqual([id]);
+  });
   test('cancels every pending id, not just the latest (fixes ghost-notif bug)', async () => {
     const id1 = await bell.scheduleRestEndBell(45);
     const id2 = await bell.scheduleRestEndBell(30);

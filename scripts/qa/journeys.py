@@ -1,5 +1,6 @@
 """Exercise the real Android UI and inspect its saved data without injecting state."""
 import json
+from io import BytesIO
 from pathlib import Path
 import re
 import shlex
@@ -9,12 +10,17 @@ import time
 from xml.etree import ElementTree
 
 import uiautomator2 as u2
+from PIL import Image, ImageChops
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from notification_shade import find_notification_row, notification_titles, shade_is_open as shade_xml_is_open
 
 OUT = Path(sys.argv[1])
 PROGRAM = json.loads((Path(__file__).resolve().parents[2] / "program.json").read_text())
 PKG = "com.ashuky.gymcoachapp"
 LOG = "Log set ✓"
 SKIP = "Skip →"
+GO = "Let's fucking go"
 OUTAGE = OUT / "outage"
 REQUESTS = OUT / "requests.jsonl"
 
@@ -43,7 +49,9 @@ def saved(key="gym_state"):
 
 def snapshot(name):
     print("Checkpoint", name, flush=True)
-    (OUT / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    path = OUT / f"{name}.png"
+    path.write_bytes(adb("exec-out", "screencap", "-p"))
+    return path
 
 
 def nodes():
@@ -88,13 +96,43 @@ def press(label):
     tap(visible(label))
 
 
-def check_layout(tree):
-    controls = [bounds(find(k, tree)) for k in ("Easy", "OK", "Hard", LOG)]
+LOG_CONTROLS = ("Easy", "OK", "Hard", LOG)
+
+
+def check_layout(tree, labels=LOG_CONTROLS):
     width, height = device.window_size()
-    for i, (x, y, r, b) in enumerate(controls):
-        assert 0 <= x < r <= width and 0 <= y < b <= height and b-y >= 40, controls
-        for xx, yy, rr, bb in controls[:i]:
-            assert r <= xx or rr <= x or b <= yy or bb <= y, controls
+    controls = {}
+    for label in labels:
+        node = find(label, tree)
+        assert node, f"Missing layout control: {label}"
+        x, y, r, b = bounds(node)
+        assert 0 <= x < r <= width and 0 <= y < b <= height and b-y >= 40, (label, node)
+        for other, (xx, yy, rr, bb) in controls.items():
+            assert r <= xx or rr <= x or b <= yy or bb <= y, (label, other, controls)
+        controls[label] = (x, y, r, b)
+
+
+def wait_for_profile_picker():
+    # A cold API 37 emulator can put an Android System UI dialog over Gymos.
+    # Only wait for these Android processes. Never acknowledge a Gymos ANR.
+    def ready():
+        tree = nodes()
+        title = find("System UI isn't responding", tree) or find("Pixel Launcher isn't responding", tree)
+        if title and title.get("resource-id") == "android:id/alertTitle" and title["package"] == "android":
+            button = find("Wait", tree)
+            if button and button.get("resource-id") == "android:id/aerr_wait" and button["package"] == "android":
+                return button
+        return find("Profile 1", tree)
+
+    for attempt in range(3):
+        target = wait(ready, "Missing profile picker")
+        if target.get("resource-id") != "android:id/aerr_wait":
+            break
+        snapshot(f"android-system-ui-busy-{attempt}")
+        tap(target)
+        time.sleep(.5)
+    visible("Profile 1")
+    dismiss_warning()
 
 
 def dismiss_warning():
@@ -137,22 +175,45 @@ def expect_count(count):
     return rows
 
 
+def shade_is_open():
+    return shade_xml_is_open(shade_hierarchy())
+
+
+def open_shade():
+    # A second open_notification() swipe can dismiss an already-open shade
+    # and send the next tap to the app instead of Skip rest.
+    if shade_is_open():
+        return
+    device.open_notification()
+    wait(shade_is_open, "Notification shade did not open", seconds=5)
+
+
+def shade_hierarchy():
+    return device.dump_hierarchy()
+
+
 def notification(title, action):
-    if title == "Rest for ":
-        device.open_notification()
-        time.sleep(.8)
+    # The GO lookup used to assume Skip rest left the shade open. A missed
+    # tap can close it, and the rest notification re-posts every second.
+    open_shade()
 
-    def row():
-        for n in ElementTree.fromstring(device.dump_hierarchy()).iter("node"):
-            if n.get("resource-id", "").endswith("expandableNotificationRow"):
-                items = [item.attrib for item in n.iter("node")]
-                if any(i["text"].startswith(title) for i in items):
-                    return items
+    def action_button():
+        # A countdown repost can collapse the row again. Re-read this notification
+        # on every attempt and never toggle a row that is already expanding.
+        items = find_notification_row(shade_hierarchy(), title)
+        if not items:
+            open_shade()
+            return None
+        button = find(action, items)
+        if button:
+            return button
+        expand = next((n for n in items if n["resource-id"].endswith("expand_button")
+                       and n["content-desc"] == "Expand"), None)
+        if expand:
+            tap(expand)
 
-    items = wait(row, f"Missing notification {title}")
-    if not find(action, items):
-        tap(next(n for n in items if n["resource-id"].endswith("expand_button")))
-    button = visible(action)
+    missing = f"Missing {action} for {title}; shade shows {notification_titles(shade_hierarchy())}"
+    wait(action_button, missing)
     snapshot("notification-" + action.split()[-1].replace("→", "skip"))
     if title == "Rest for ":
         # Android replaces the action views on each countdown tick. Use the
@@ -164,9 +225,21 @@ def notification(title, action):
             assert time.monotonic() < deadline, "Countdown stalled"
             time.sleep(.03)
         time.sleep(.27)
-    # Send one touchscreen event without another slow hierarchy read.
-    x, y, right, bottom = bounds(button)
-    device.shell(f"input tap {(x+right)//2} {(y+bottom)//2}")
+
+    def tap_action():
+        tap(wait(action_button, missing))
+
+    tap_action()
+
+    def advanced():
+        open_shade()
+        return not find_notification_row(shade_hierarchy(), title)
+
+    try:
+        wait(advanced, f"Notification {title} still posted after {action}", seconds=8)
+    except AssertionError:
+        tap_action()
+        wait(advanced, f"Notification {title} still posted after {action}", seconds=8)
 
 
 def collapse():
@@ -195,10 +268,16 @@ def diagnostics():
     return log
 
 
-def verify_bell(log):
+def verify_bell():
+    # The next exercise can render before the emulator finishes loading audio.
+    def playback_events():
+        events = [line for line in diagnostics().splitlines() if "gymos:play-bell]" in line]
+        if any("sound created+playing" in line for line in events):
+            return events
+
+    events = wait(playback_events, "Rest bell did not start", seconds=3)
     # The timer and foreground notification can race. Each extra request
     # must be suppressed, and the audio engine must start exactly once.
-    events = [line for line in log.splitlines() if "gymos:play-bell]" in line]
     requests = sum("invoked" in line for line in events)
     blocked = sum("already playing, skip duplicate" in line for line in events)
     started = sum("sound created+playing" in line for line in events)
@@ -277,6 +356,7 @@ def workout(day):
         visible(LOG)
         check_layout(nodes())
         if index == 0:
+            visible(GO)
             snapshot(day + "-first")
             press(LOG)
             visible("Rating required — choose Easy, OK, or Hard.")
@@ -288,6 +368,10 @@ def workout(day):
         if day == "A" and (index == 2 or final):
             notification("Rest for ", "Skip rest →")
             notification(f"{name} · Set {num}/", "🟡 Finish" if final else "🟡 Log")
+            if final:
+                # Finish opens the summary. The post-tap shade check leaves
+                # the notification drawer covering that screen.
+                adb("shell", "cmd", "statusbar", "collapse")
             rating = "OK"
         else:
             rating = ("Easy", "OK", "Hard")[index % 3]
@@ -305,13 +389,14 @@ def workout(day):
         visible(SKIP)
         if day == "A" and index == 0:
             snapshot("rest")
-            visible("Let's fucking go", seconds=70)
+            visible(GO, seconds=70)
             assert time.monotonic() - started >= 44, "Rest ended early"
             snapshot("go")
-            verify_bell(diagnostics())
+            verify_bell()
         if day == "B" and index == 3:
             press(SKIP)
             wait(lambda: not find(SKIP), "Rest did not end")
+            visible(GO)
             previous = saved()
             relaunch()
             visible(LOG, seconds=40)
@@ -352,6 +437,212 @@ def alternatives():
     assert all(s["skipped"] and s["exercise_id"] == "lateral_raises" for s in rows)
 
 
+def check_status_icons(path, dpi):
+    # Check both ends of the status bar, away from the camera and app content.
+    # Count dark pixels instead of matching a particular time or signal level.
+    with Image.open(path) as image:
+        width, _ = image.size
+        edge = width // 5
+        for side, x in (("clock", 0), ("indicators", width - edge)):
+            strip = image.crop((x, 0, x + edge, round(28 * dpi / 160))).convert("L")
+            histogram = strip.histogram()
+            assert sum(histogram[:100]) >= 80, f"{path.name}: faint or missing {side}"
+            assert sum(histogram[200:]) > strip.width * strip.height / 2, path.name
+
+
+def partner_setup(dpi=None):
+    # Only clear the package on this job's disposable emulator.
+    assert adb("shell", "pm", "clear", PKG).strip() == b"Success"
+    adb("shell", "pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
+    relaunch()
+    visible("Partner", seconds=40)
+    dismiss_warning()
+    if dpi:
+        check_layout(nodes(), ("Profile 1", "Partner"))
+        check_status_icons(snapshot(f"s25-{dpi}-profiles"), dpi)
+    press("Partner")
+    press("Continue as Partner")
+    if dpi:
+        visible("Keep on this phone for now")
+        check_layout(nodes(), ("Backup code", "Connect Google Sheet", "Keep on this phone for now"))
+        check_status_icons(snapshot(f"s25-{dpi}-setup"), dpi)
+    press("Keep on this phone for now")
+    visible("Start Workout", seconds=40)
+    dismiss_warning()
+
+
+def check_log_button(dpi):
+    # Inspect before visible(LOG) has a chance to scroll the button into view.
+    tree = nodes()
+    check_layout(tree)
+    button = next(n for n in tree if n["resource-id"].endswith("log-result"))
+    _, y, _, bottom = bounds(button)
+    assert bottom <= 2340 - round(48 * dpi / 160) and bottom - y >= 42 * dpi / 160, button
+
+
+def check_demo_motion():
+    # Sample only the movement, excluding the pulsing text and the border.
+    demo = next(n for n in nodes() if n["resource-id"].endswith("exercise-demo"))
+    x, y, right, bottom = bounds(demo)
+    def frame():
+        return Image.open(BytesIO(adb("exec-out", "screencap", "-p"))).convert("RGB").crop(
+            (x+70, y+20, right-70, bottom-20))
+    def moving():
+        before = frame()
+        time.sleep(.45)
+        diff = ImageChops.difference(before, frame()).convert("L")
+        return sum(diff.histogram()[40:]) > 500
+    wait(moving, "Static exercise demonstration", seconds=15)
+
+
+def second_profile(dpi=None):
+    partner_setup(dpi)
+    if dpi:
+        check_layout(nodes(), ("Start Workout", "Connect Google Sheet"))
+        snapshot(f"s25-{dpi}-home")
+    press("Start Workout")
+    visible(LOG)
+    exercise_title("Incline Chest Press 15°")
+    if dpi:
+        check_layout(nodes(), ("Kg each", "Reps", *LOG_CONTROLS))
+        check_demo_motion()
+    snapshot(f"s25-{dpi}-press" if dpi else "second-profile")
+    if dpi:
+        # Return to the runner's reduced-motion mode after verifying video.
+        # Continuous frame changes slow down UI Automator's idle detection.
+        adb("shell", "settings", "put", "global", "transition_animation_scale", "0")
+    press("OK")
+    press(LOG)
+    exercise_title("Goblet Squat")
+    visible(SKIP)
+    first = saved("partner:gym_state")["sets"][0]
+    assert first["weight"] == 14 and first["reps"] == 8
+    assert saved("gym_state") is None and saved("gym_history") is None
+    if dpi:
+        check_layout(nodes(), ("Rest", SKIP, "Total (kg)", "Reps", *LOG_CONTROLS))
+        snapshot(f"s25-{dpi}-rest")
+        press(SKIP)
+        visible(GO)
+        check_layout(nodes(), ("Total (kg)", "Reps", *LOG_CONTROLS))
+        snapshot(f"s25-{dpi}-squat")
+        press("OK")
+        press(LOG)
+        exercise_title("Incline Chest Press 15°")
+        visible("Rest")
+        check_log_button(dpi)
+        press(SKIP)
+        visible(GO)
+        check_log_button(dpi)
+        snapshot(f"s25-{dpi}-set2")
+    relaunch()
+    visible(LOG, seconds=40)
+    exercise_title("Incline Chest Press 15°" if dpi else "Goblet Squat")
+    if dpi:
+        dismiss_warning()
+        check_layout(nodes())
+
+
+def skip_to(name):
+    press("Skip exercise")
+    exercise_title(name)
+
+
+def check_running_timer(max_seconds):
+    visible("Timer running")
+    dismiss_warning()
+    tree = nodes()
+    # Exclude Android's own clock, which can also have an m:ss label.
+    clocks = [n["text"] for n in tree if n["package"] == PKG and re.fullmatch(r"\d+:\d\d", n["text"])]
+    assert len(clocks) == 1, clocks
+    assert not find("Rest", tree)
+    minutes, seconds = map(int, clocks[0].split(":"))
+    assert 0 < 60 * minutes + seconds <= max_seconds and seconds < 60, clocks
+    check_layout(tree, (clocks[0], "Reset timer", "Timer running"))
+
+
+def s25_day_b(dpi):
+    partner_setup()
+    press("switch")
+    visible("Day B · Lunges")
+    press("Start Workout")
+    exercise_title("Incline Chest Press 15°")
+    skip_to("Lunges")
+    check_layout(nodes(), ("Total (kg)", "Reps per leg", *LOG_CONTROLS))
+    snapshot(f"s25-{dpi}-lunges")
+    # Skip advances a single set in a superset and the full exercise for solos.
+    for _ in range(2):
+        skip_to("Incline Chest Press 15°")
+        skip_to("Lunges")
+    for name, tag in (("Machine Hip Thrust", "hip-thrust"), ("Lat Pulldown", "pulldown")):
+        skip_to(name)
+        check_layout(nodes(), ("Weight (kg)", "Reps", *LOG_CONTROLS))
+        snapshot(f"s25-{dpi}-{tag}")
+    skip_to("Mat Abs")
+    press("Start 1:00")
+    check_running_timer(60)
+    deadline = saved("partner:gym_state")["timed_until"]
+    snapshot(f"s25-{dpi}-abs")
+    relaunch()
+    visible("Reset timer", seconds=40)
+    check_running_timer(60)
+    assert saved("partner:gym_state")["timed_until"] == deadline
+    snapshot(f"s25-{dpi}-resumed")
+    press("Reset timer")
+    visible("Start 1:00")
+    skip_to("Skull Crushers")
+    check_layout(nodes(), ("Kg each", "Reps", *LOG_CONTROLS))
+    snapshot(f"s25-{dpi}-skull")
+    for _ in range(2):
+        skip_to("Mat Abs")
+        skip_to("Skull Crushers")
+    skip_to("Walking")
+    log_walk(dpi)
+
+
+def log_walk(dpi):
+    visible("Log walk ✓")
+    assert not find("Start 20:00") and not saved("partner:gym_state").get("timed_until")
+    for label, value in (("Minutes", "22"), ("Seconds", "34"), ("Km", "1.85")):
+        field = device(className="android.widget.EditText", description=label)
+        field.click(timeout=10)
+        wait(lambda: field.exists and field.info["focused"], f"Cannot enter {label}")
+        field.set_text(value, timeout=10)
+        wait(lambda: field.get_text() == value, f"Cannot save {label}")
+    snapshot(f"s25-{dpi}-entry")
+    if "mInputShown=true" in adb("shell", "dumpsys", "input_method").decode():
+        device.press("back")
+    visible("Log walk ✓")
+    snapshot(f"s25-{dpi}-walk")
+    press("Log walk ✓")
+    visible("• Walking: 22:34 · 1.85 km")
+    snapshot(f"s25-{dpi}-summary")
+
+
+def check_display(width, height, dpi):
+    size = adb("shell", "wm", "size").decode().strip()
+    density = adb("shell", "wm", "density").decode().splitlines()
+    print(f"Checking display: {size}, {density}", flush=True)
+    wait(lambda: tuple(device.window_size()) == (width, height), f"Expected {width}x{height}")
+    # Android omits the override line when the requested density is native.
+    assert density[-1] in (f"Physical density: {dpi}", f"Override density: {dpi}"), density
+
+
+def s25_layouts():
+    # Last on this disposable emulator. Keep the original short-screen journey.
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "wm", "size", "1080x2340")
+    adb("shell", "cmd", "overlay", "enable-exclusive", "--category",
+        "com.android.internal.systemui.navbar.threebutton")
+    for dpi in (480, 420):
+        adb("shell", "am", "force-stop", PKG)
+        adb("shell", "settings", "put", "global", "transition_animation_scale", "1")
+        adb("shell", "wm", "density", str(dpi))
+        check_display(1080, 2340, dpi)
+        second_profile(dpi)
+        s25_day_b(dpi)
+        print(f"PASS S25 layout at {dpi} dpi", flush=True)
+
+
 if __name__ == "__main__":
     serial = adb("get-serialno").decode().strip()
     if not serial.startswith("emulator-") or not __debug__:
@@ -359,9 +650,15 @@ if __name__ == "__main__":
     assert adb("shell", "getprop", "ro.build.version.sdk").strip() == b"37"
     device = u2.connect(serial)
     try:
+        check_display(1080, 1920, 400)
+        wait_for_profile_picker()
+        press("Profile 1")
+        press("Continue as Profile 1")
         for day in ("A", "B"):
             workout(day)
         alternatives()
+        second_profile()
+        s25_layouts()
         diagnostics()
         print("PASS Android workout QA")
     except Exception:

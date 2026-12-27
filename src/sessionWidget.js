@@ -1,3 +1,4 @@
+import { formatDuration } from './setSetup';
 // Persistent workout notification — now a notifee FOREGROUND SERVICE.
 //
 // Why: Android 12+ silently mutes media-stream playback started by an app in
@@ -59,6 +60,7 @@ export const FEEL_BY_ACTION = {
 export const ACTION_LOG_SAME = 'log-same';
 export const ACTION_OPEN_EDIT = 'open-edit';
 export const WIDGET_ACTION_IDS = [
+  'start-timer',
   ACTION_SKIP_REST, ACTION_LOG_EASY, ACTION_LOG_OK, ACTION_LOG_HARD,
   ACTION_LOG_SAME, ACTION_OPEN_EDIT,
 ];
@@ -178,7 +180,30 @@ export async function showRestWidget({ restEndTimeMs, nextExerciseName, setupLoa
   lastLoggedRestEnd = restEndTimeMs;
 }
 
+export async function showWalkWidget() {
+  await displayWidget({
+    id: NOTIF_ID,
+    title: 'Walking',
+    body: 'Tap to enter time and distance from the treadmill',
+    android: baseAndroid([]),
+  }, 'showWalkWidget', {});
+}
+
+export async function showTimedWidget(name, until, seconds) {
+  const actions = until ? [] : [{ title: 'Start timer', pressAction: { id: 'start-timer' } }];
+  await displayWidget({
+    id: NOTIF_ID,
+    title: name + ' · ' + formatDuration(seconds),
+    body: until ? 'Timer running' : 'Ready to start',
+    android: {
+      ...baseAndroid(actions),
+      ...(until ? { showChronometer: true, chronometerDirection: 'down', timestamp: until } : {}),
+    },
+  }, 'showTimedWidget', { name }, !!until);
+}
+
 export async function showGoWidget({
+  description,
   exerciseName, setNum, totalSets, lastWeight, lastReps, isBodyweight,
   isFinalSet = false, openWorkout = isFinalSet,
 }) {
@@ -195,7 +220,7 @@ export async function showGoWidget({
   await displayWidget({
     id: NOTIF_ID,
     title: `${exerciseName} · Set ${setNum}/${totalSets}`,
-    body: lastStr || 'Tap to log set',
+    body: description || lastStr || 'Tap to log set',
     android: baseAndroid([
       logAction('🟢', ACTION_LOG_EASY),
       logAction('🟡', ACTION_LOG_OK),

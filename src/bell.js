@@ -27,6 +27,11 @@ const BELL_NOTIFICATION_ID_PREFIX = 'rest-bell-';
 // notification bug where a rapid second logSet overwrote the previous ref.
 let pendingBellIds = new Set();
 
+// A relaunch loses the in-memory list, but Android retains the scheduled alarm.
+export function rememberTimedBell(deadline) {
+  pendingBellIds.add(BELL_NOTIFICATION_ID_PREFIX + deadline);
+}
+
 export async function setupBellChannel() {
   if (Platform.OS !== 'android') return;
   try {
@@ -50,16 +55,16 @@ export async function setupBellChannel() {
   }
 }
 
-export async function scheduleRestEndBell(restSecs) {
+export async function scheduleRestEndBell(restSecs, activity, deadline) {
   const ms = Math.max(1000, Math.round(restSecs * 1000));
-  const fireAt = Date.now() + ms;
+  const fireAt = deadline ?? Date.now() + ms;
   const id = BELL_NOTIFICATION_ID_PREFIX + fireAt;
   try {
     await notifee.createTriggerNotification(
       {
         id,
-        title: 'Rest done!',
-        body: 'Time to crush the next set 💪',
+        title: activity ? activity + ' complete!' : 'Rest done!',
+        body: activity ? 'Rate your set in Gymos' : 'Time to crush the next set 💪',
         android: {
           channelId: BELL_CHANNEL_ID,
           pressAction: { id: 'default' },
