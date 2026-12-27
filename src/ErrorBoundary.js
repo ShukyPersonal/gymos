@@ -1,3 +1,4 @@
+import { primarySelected } from './profile';
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
 import { SHEETS_WEBHOOK } from './storage';
@@ -14,6 +15,7 @@ export async function reportCrash(error, context = '') {
     });
   } catch (_) {}
   try {
+    if (!primarySelected()) return;
     await fetch(SHEETS_WEBHOOK, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -44,7 +46,7 @@ export default class ErrorBoundary extends React.Component {
     return (
       <View style={styles.container}>
         <Text style={styles.title}>Something went wrong</Text>
-        <Text style={styles.subtitle}>The error has been reported.</Text>
+        <Text style={styles.subtitle}>Please reopen Gymos.</Text>
         <ScrollView style={styles.errorBox}>
           <Text style={styles.errorText}>{this.state.error?.message}</Text>
         </ScrollView>

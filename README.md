@@ -2,7 +2,15 @@
 
 My personal gym app. It runs a fixed workout program on my Android phone, tells me what to lift next, times the rest between sets, rings a boxing bell when rest is over and logs every set.
 
-One user (me), one phone (Pixel 10). No server and no subscription. Workouts stay on the phone. A Google Sheet backup is optional.
+One profile per Android phone. Existing workouts keep the original profile. On a new install, select a profile and confirm it once. Workouts stay on the phone. A Google Sheet backup is optional.
+
+## Second profile
+
+Partner's [program](src/partnerProgram.js) alternates A and B after each workout with logged sets. Tap the day to change it. Rest lasts 60 seconds between exercises and 90 seconds between rounds or consecutive sets. Start each one-minute ab timer from the workout or notification, then rate and log it when the bell rings. For walking, use the treadmill timer. The goal is 20 minutes. Enter the actual minutes, optional seconds and distance in kilometres, then tap **Log walk**.
+
+The two profiles have separate local storage. This is a profile selector, not a login. Only install a build that already includes the selector on a second phone. The previous APK starts the original backup before any profile choice.
+
+Partner can train offline. To enable sync, use the Gymos menu in the desktop version of the configured Sheet, choose **Show backup code**, and paste the private code into **Connect Google Sheet** on that phone. Keep it private. Anyone with that code can read and append those workouts. For a new deployment, bind [the backup script](partner-sheets.gs) to that Sheet and configure the spreadsheet ID and Workouts headers through columns L (Time in seconds) and M (Distance in km). Diagnostics stay local.
 
 This file covers why the app exists, what I'm training for, and how to run it.
 
@@ -116,7 +124,7 @@ React Native with Expo, built for Android through EAS. JavaScript-only changes s
 
 ## Android QA
 
-[GitHub runs the workout tests](QA.md) on pull requests and pushes to main. Use the checked release commands in [AGENTS.md](AGENTS.md) for Android builds and updates.
+[GitHub runs the workout tests](QA.md) on pull requests and pushes to main. Use the checked release commands in [AGENTS.md](AGENTS.md) for Android builds and updates. After a human approves a JavaScript release, an update can also be published from the **OTA publish** workflow on `main`. That workflow needs the `EXPO_TOKEN` repo secret. `npm run deploy:android` remains the local alternative.
 
 ## Run it yourself
 

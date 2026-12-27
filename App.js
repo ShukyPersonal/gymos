@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Svg, { Path } from 'react-native-svg';
 import {
-  View, Text, TouchableOpacity, StyleSheet,
-  ScrollView, Animated, StatusBar,
-  Platform, Alert, ActivityIndicator, Image, AppState, Modal,
+  View, Text, TextInput, TouchableOpacity, StyleSheet, useWindowDimensions,
+  ScrollView, Animated, StatusBar, Keyboard,
+  Platform, Alert, ActivityIndicator, AppState, Modal,
 } from 'react-native';
 
 // With targetSdk 35+ Android enforces edge-to-edge: StatusBar.currentHeight
@@ -21,18 +21,19 @@ import {
   playBell as playBellViaAudio, resetToPassive, decideRestEndAction,
 } from './src/audio';
 import {
-  setupBellChannel, scheduleRestEndBell, cancelAllPendingBells,
+  setupBellChannel, scheduleRestEndBell, cancelAllPendingBells, rememberTimedBell,
   dismissBellFromDrawer, isBellInDrawer, markBellFired, isOurBellId,
 } from './src/bell';
 import notifee, { EventType as NotifeeEventType } from '@notifee/react-native';
 import * as Notifications from 'expo-notifications';
 import {
-  setupWidgetChannel, showRestWidget, showGoWidget, dismissSessionWidget,
+  setupWidgetChannel, showTimedWidget, showWalkWidget, showRestWidget, showGoWidget, dismissSessionWidget,
   ACTION_SKIP_REST, ACTION_LOG_SAME, WIDGET_ACTION_IDS, FEEL_BY_ACTION,
 } from './src/sessionWidget';
 import { setWidgetActionListener } from './src/widgetActions';
 import * as NativeWidget from './modules/gymos-widget';
 import { log as glog, startLogSession, endLogSession, syncDanglingSessions, flushLaunchDiagnostics } from './src/logger';
+import { cleanupTestSessions } from './src/cleanupTestSessions';
 import { logPreviousExits } from './src/exitForensics';
 import { markBootStarted, markBootSucceeded, rollbackToEmbedded } from './src/bootGuard';
 
@@ -56,22 +57,24 @@ import ErrorBoundary from './src/ErrorBoundary';
 import { loadHistory, loadState, saveState, clearState, finishSession, syncToSheets, loadLastSyncTime, restoreHistoryIfEmpty } from './src/storage';
 import {
   currentBlock, currentExercise, advance, isComplete, skipCurrentExercise,
-  getRestSeconds, summarizeSession, totalProgramSets, findDay, blocksForDay,
+  getRestSeconds, summarizeSession, totalProgramSets, findDay,
   nextSetForExercise, switchExercise, waitingExercises, canDeferExercise,
   resumeWaitingExercise, returnFromWaitingExercise,
   beginComeBackLater, cancelSwap, swapInExercise, swapCandidates,
 } from './src/progression';
-import { nextSetSetup } from './src/setSetup';
+import ProfileGate, { BackupSetup } from './src/ProfileGate';
+import { backupConnected } from './src/backup';
+import { formatDuration, nextSetSetup } from './src/setSetup';
+import { walkResult } from './src/walking';
 import { armRest, beginRestEffect, latchAfterComeBackLater, tickRest } from './src/restTimer';
 import { phaseOf, nextCenterAfter } from './src/restPresentation';
 import { exerciseShortName, setDots } from './src/exerciseLabel';
 import { pickTrainingDay, lastValuesForDay } from './src/trainingDay';
 import { recentRatingsForExercise } from './src/ratingHistory';
 import ParticleTimer from './src/ParticleTimer';
-import Explosion from './src/Explosion';
 import Speeder from './src/Speeder';
 import PlusMinusInput from './src/PlusMinusInput';
-import { EXERCISE_ICONS } from './src/exerciseIcons';
+import { loggingScrollBottomPadding } from './src/loggingInsets';
 import { daysSinceLastLiftLabel } from './src/greeting';
 
 const C = {
@@ -87,9 +90,9 @@ const FEELS = [
 ];
 const RATING_DOT_COLORS = { easy: '#7DBD45', ok: '#FACD35', hard: '#F04C49' };
 
-const TOTAL_SETS = totalProgramSets();
-
-function AppInner() {
+function AppInner({ profile }) {
+  const [connecting, setConnecting] = useState(false);
+  const [connected, setConnected] = useState(profile === 'primary');
   const insets = useSafeAreaInsets();
   const topInset = Math.max(insets.top, StatusBar.currentHeight || 0, 24);
   const [screen, setScreen] = useState('loading');
@@ -98,6 +101,15 @@ function AppInner() {
   const [step, setStep] = useState('WEIGHT');
   const [inputWeight, setInputWeight] = useState('');
   const [inputReps, setInputReps] = useState('');
+  const [walk, setWalk] = useState({ minutes: '', seconds: '', km: '' });
+  const [walkError, setWalkError] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  useEffect(() => {
+    const shown = Keyboard.addListener('keyboardDidShow', () => setKeyboardOpen(true));
+    const hidden = Keyboard.addListener('keyboardDidHide', () => setKeyboardOpen(false));
+    return () => { shown.remove(); hidden.remove(); };
+  }, []);
+  const { height: windowHeight, fontScale } = useWindowDimensions();
   // How the set felt: 'easy' | 'ok' | 'hard', or null when not rated.
   const [feel, setFeel] = useState(null);
   const [feelRequired, setFeelRequired] = useState(false);
@@ -109,9 +121,6 @@ function AppInner() {
   const [lastSyncTime, setLastSyncTime] = useState(null);
   const [previousState, setPreviousState] = useState(null);
   const [showExplosion, setShowExplosion] = useState(false);
-  // Shown in the timer's slot after a rest finishes on its own and the
-  // fireworks end. Skipped rests never set this.
-  const [showGo, setShowGo] = useState(false);
   const lastSetValuesRef = useRef({});
   const workoutActionRunning = useRef(false);
   const restEndTriggeredRef = useRef(false);
@@ -120,7 +129,6 @@ function AppInner() {
   const restCompletionClaimedRef = useRef(false);
   const restStuckLoggedRef = useRef(false);
   const showExplosionRef = useRef(false);
-  const showGoRef = useRef(false);
   // Bumped when a rest is cut short so a tick already in flight cannot ring
   // the bell or start fireworks for that rest.
   const restEpochRef = useRef(0);
@@ -135,7 +143,6 @@ function AppInner() {
   const stepRef = useRef('WEIGHT');
   stepRef.current = step;
   showExplosionRef.current = showExplosion;
-  showGoRef.current = showGo;
   // Tracks foreground state so the widget effect re-runs on foregrounding —
   // a display skipped by the FGS guard (backgrounded, service dead) must be
   // retried once the app is active, or a resumed workout has no service.
@@ -255,7 +262,6 @@ function AppInner() {
     });
     return () => { sub.remove(); sub2.remove(); unsubNotifee(); unsubNative(); setWidgetActionListener(null); appStateSub.remove(); };
   }, []);
-  const fadeAnim = useRef(new Animated.Value(1)).current;
 
   // Startup watchdog — the app must ALWAYS reach a usable screen. If any
   // await in the startup path stalls (slow network, hung native call, bad
@@ -305,6 +311,8 @@ function AppInner() {
         glog('boot-guard', 'error', String(e));
       }
 
+      if (profile === 'primary') await cleanupTestSessions().catch(() => glog('storage', 'Local cleanup deferred'));
+
       // Why did the previous process die? (ANR / signal / freezer / FGS policy)
       // Then upload those launch diagnostics even if no workout is started —
       // otherwise they'd sit in memory until a session begins AND ends.
@@ -315,6 +323,7 @@ function AppInner() {
       // Upload any log sessions stranded by a crash (fire-and-forget)
       syncDanglingSessions().catch(() => {});
 
+      setConnected(await backupConnected());
       let [h, s, lastSync] = await Promise.all([loadHistory(), loadState(), loadLastSyncTime()]);
 
       // A workout saved before Day A/B existed can't be resumed: its block and
@@ -385,10 +394,22 @@ function AppInner() {
         // a mid-workout crash is invisible (the July 26 diagnosis gap).
         startLogSession();
         glog('session', 'resumed in-progress workout', { started_at: s.started_at, sets_logged: s.sets?.length });
-        setState(s);
         const exercise = currentExercise(s);
+        if (s.timed_until) rememberTimedBell(s.timed_until);
+        if (exercise?.walk_goal_min && s.timed_until) {
+          // Resume an older build's treadmill step without its old alarm.
+          delete s.timed_until;
+          await saveState(s);
+        }
+        setState(s);
+        if (!s.timed_until) await cancelAllPendingBells();
         if (exercise) prefillInputs(exercise);
-        setStep('WEIGHT');
+        if (exercise?.duration_sec && s.timed_until > Date.now()) {
+          restEndTimeRef.current = s.timed_until;
+          setRestTotal(exercise.duration_sec);
+          setRestSecsLeft(Math.ceil((s.timed_until - Date.now()) / 1000));
+          setStep('REST');
+        } else setStep('WEIGHT');
         setScreen('workout');
       } else {
         setScreen('home');
@@ -448,7 +469,6 @@ function AppInner() {
     return phaseOf({
       step: stepRef.current,
       showExplosion: showExplosionRef.current,
-      showGo: showGoRef.current,
     });
   }
 
@@ -462,7 +482,6 @@ function AppInner() {
     restEndTimeRef.current = 0;
     restCompletionClaimedRef.current = true;
     setShowExplosion(false);
-    setShowGo(false);
   }
 
   function followCenter(event) {
@@ -470,7 +489,6 @@ function AppInner() {
     if (next.endRestEarly) silenceActiveRest();
     if (next.showFireworks) fireworksTokenRef.current = celebrationRef.current;
     setShowExplosion(next.showFireworks);
-    setShowGo(next.showGo);
     return next;
   }
   followCenterRef.current = followCenter;
@@ -584,7 +602,8 @@ function AppInner() {
         glog('rest-end', 'defer to notifee');
       }
       if (epoch !== restEpochRef.current || restHandoffRef.current) return;
-      followCenterRef.current('rest-natural-end');
+      if (state?.timed_until) setStep('WEIGHT');
+      else followCenterRef.current('rest-natural-end');
     };
 
     // 250ms so the displayed second flips within ~250ms of the true boundary,
@@ -603,15 +622,7 @@ function AppInner() {
       }
     });
     return () => { clearInterval(interval); sub.remove(); };
-  }, [step]);
-
-  function fade(cb) {
-    Animated.sequence([
-      Animated.timing(fadeAnim, { toValue: 0, duration: 120, useNativeDriver: true }),
-      Animated.timing(fadeAnim, { toValue: 1, duration: 180, useNativeDriver: true }),
-    ]).start();
-    cb();
-  }
+  }, [step, state?.timed_until]);
 
   // Pre-populate inputs with the last actual values for each exercise, taken
   // from the same training day where possible. Values already logged in the
@@ -624,7 +635,9 @@ function AppInner() {
   // values the notification shows. First time ever: the program's start weight.
   function prefillInputs(ex) {
     const setup = nextSetSetup(ex, lastSetValuesRef.current[ex.id]);
-    setInputWeight(String(setup.weight));
+    setWalk({ minutes: '', seconds: '', km: '' });
+    setWalkError(false);
+    setInputWeight(String(setup.weight ?? ''));
     setInputReps(setup.reps == null ? '' : String(setup.reps));
     setFeel(null);
     setFeelRequired(false);
@@ -643,12 +656,23 @@ function AppInner() {
       return;
     }
     const last = lastSetValuesRef.current[ex.id];
+    const setup = nextSetSetup(ex, last);
+    if (ex.walk_goal_min && step === 'WEIGHT') {
+      showWalkWidget();
+      return;
+    }
+    if (ex.duration_sec && ((step === 'WEIGHT' && !state.timed_until) || (step === 'REST' && state.timed_until))) {
+      showTimedWidget(ex.name, state.timed_until, state.timed_until ? restSecsLeft : ex.duration_sec);
+      return;
+    }
     if (step === 'WEIGHT') {
       const next = advance(state);
       showGoWidget({
         exerciseName: ex.name,
         setNum: state.set_num,
         totalSets: ex.sets,
+        description: ex.duration_sec ? formatDuration(ex.duration_sec) + ' complete'
+          : ex.unit ? setup.notificationLoad + ' × ' + setup.reps + (ex.rep_unit ? ' per leg' : '') : null,
         lastWeight: last?.weight,
         lastReps: last?.reps,
         isBodyweight: ex.bodyweight === true,
@@ -656,7 +680,6 @@ function AppInner() {
         openWorkout: !currentExercise(next),
       });
     } else if (step === 'REST') {
-      const setup = nextSetSetup(ex, last);
       showRestWidget({
         restEndTimeMs: restEndTimeRef.current,
         nextExerciseName: ex.name,
@@ -670,9 +693,10 @@ function AppInner() {
     // during REST, so the GO widget is unaffected.
   }, [screen, step, state, restTotal, appActive, restSecsLeft]);
 
-  // Dismiss the widget whenever we leave the workout screen
+  // Wait for the saved session before dismissing. A DISMISS queued during
+  // loading can stop the Android service just as the restored SHOW starts it.
   useEffect(() => {
-    if (screen !== 'workout') {
+    if (screen === 'home' || screen === 'summary') {
       dismissSessionWidget();
       cancelAllPendingBells();
       resetToPassive();
@@ -691,23 +715,25 @@ function AppInner() {
 
   // Notification action handlers — recreated each render so they capture latest state
   widgetActionHandlerRef.current = (action) => {
-    if (action === ACTION_SKIP_REST) {
+    if (action === 'start-timer') {
+      if (step === 'WEIGHT' && state && !state.timed_until) runWorkoutAction(startTimer);
+    } else if (action === ACTION_SKIP_REST && !state?.timed_until) {
       if (step === 'REST') skipRest('skipped from notification');
     } else if (action === ACTION_LOG_SAME || FEEL_BY_ACTION[action]) {
       if (state?.swap_slot) return;
       if (step === 'WEIGHT' && state) {
         const r = parseInt(inputReps);
-        if (!isNaN(r) && r > 0) runWorkoutAction(() => logSet(FEEL_BY_ACTION[action] ?? null));
+        if (state.timed_until || (!isNaN(r) && r > 0)) runWorkoutAction(() => logSet(FEEL_BY_ACTION[action] ?? null));
       }
     }
   };
 
   async function startSession() {
-    const day = dayOverride ?? pickTrainingDay(history, new Date());
+    const day = dayOverride ?? pickTrainingDay(history, new Date(), profile);
     await startLogSession();
     glog('session', 'startSession', { day });
     const fresh = {
-      started_at: new Date().toISOString(),
+      profile, started_at: new Date().toISOString(),
       day,
       block_idx: 0, exercise_idx: 0, set_num: 1, sets: [],
     };
@@ -781,7 +807,6 @@ function AppInner() {
 
   async function selectExercise(next) {
     if (next === state) return;
-    setShowGo(false);
     await moveWorkoutCursor(next);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   }
@@ -813,40 +838,79 @@ function AppInner() {
     }
   }
 
+  async function startTimer() {
+    const exercise = currentExercise(state);
+    if (!exercise?.duration_sec || state.timed_until || state.swap_slot) return;
+    followCenter('leave-exercise');
+    await cancelAllPendingBells();
+    await dismissBellFromDrawer();
+    const timer = armRest(Date.now(), exercise.duration_sec);
+    const timed = { ...state, timed_until: timer.restEndTime };
+    await saveState(timed);
+    restEndTimeRef.current = timer.restEndTime;
+    restEndTriggeredRef.current = false;
+    restCompletionClaimedRef.current = false;
+    restHandoffRef.current = false;
+    bellAlreadyRangRef.current = false;
+    setRestTotal(exercise.duration_sec);
+    setRestSecsLeft(timer.secsLeft);
+    setState(timed);
+    setStep('REST');
+    await scheduleRestEndBell(exercise.duration_sec, exercise.name, timer.restEndTime);
+  }
+
+  async function resetTimer() {
+    const { timed_until, ...ready } = state;
+    await saveState(ready);
+    silenceActiveRest();
+    await cancelAllPendingBells();
+    await dismissBellFromDrawer();
+    setState(ready);
+    setStep('WEIGHT');
+  }
+
   // `rating` comes from a notification button; the in-app button uses the
   // rating selected on screen.
   async function logSet(rating = feel) {
     if (state?.swap_slot) return;
     const ex = currentExercise(state);
     if (!ex) return;
-    if (!FEELS.some(option => option.id === rating)) {
+    const treadmill = ex.walk_goal_min ? walkResult(walk) : null;
+    if (ex.walk_goal_min && !treadmill) {
+      setWalkError(true);
+      return;
+    }
+    if (!treadmill && !FEELS.some(option => option.id === rating)) {
       setFeelRequired(true);
       return;
     }
     setFeelRequired(false);
-    const r = parseInt(inputReps);
-    if (isNaN(r) || r <= 0) return;
-    // A valid log clears the go box. During rest it also ends that rest with
-    // no bell and no fireworks, then the new rest is armed below.
+    const { timed_until, ...position } = state;
+    const r = ex.duration_sec || treadmill ? null : parseInt(inputReps);
+    if (ex.duration_sec && (!timed_until || step !== 'WEIGHT' || Date.now() < timed_until)) return;
+    if (r !== null && (isNaN(r) || r <= 0)) return;
+    // Logging during rest cancels the old bell and burst before arming the next rest.
     const logged = followCenter('log-set');
     if (logged.endRestEarly) {
       await cancelAllPendingBells();
       dismissBellFromDrawer();
     }
     const w = parseFloat(inputWeight);
-    const weight = isNaN(w) ? ex.starting_weight : w;
+    const weight = ex.duration_sec || treadmill ? null : isNaN(w) ? ex.starting_weight : w;
 
-    setPreviousState(state);
+    setPreviousState(position);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
     // Remember what was just logged for this exercise
     lastSetValuesRef.current = { ...lastSetValuesRef.current, [ex.id]: { weight, reps: r } };
     const updatedSets = [...state.sets, {
       exercise_id: ex.id, set_num: state.set_num, weight, reps: r,
+      ...(ex.duration_sec ? { duration_sec: ex.duration_sec } : {}),
+      ...treadmill,
       target_reps: null, feel: rating,
       timestamp: new Date().toISOString(), skipped: false,
     }];
-    const newState = advance({ ...state, sets: updatedSets });
+    const newState = advance({ ...position, sets: updatedSets });
 
     if (isComplete(newState)) {
       restHandoffRef.current = false;
@@ -860,7 +924,7 @@ function AppInner() {
       return;
     }
 
-    const secs = getRestSeconds(state);
+    const secs = getRestSeconds(state, newState);
     const endWasLatched = restEndTriggeredRef.current;
     const armed = armRest(Date.now(), secs);
     restEndTriggeredRef.current = armed.endLatched;
@@ -886,7 +950,7 @@ function AppInner() {
     await cancelAllPendingBells();
     dismissBellFromDrawer();
     scheduleRestEndBell(secs);
-    fade(() => setStep('REST'));
+    setStep('REST');
   }
 
   // `confirmed` is set once the user agrees to end the workout. Skipping the
@@ -943,6 +1007,7 @@ function AppInner() {
   }
 
   async function handleSyncToSheets() {
+    if (!connected) return setConnecting(true);
     setSyncing(true);
     try {
       const result = await syncToSheets(history);
@@ -966,16 +1031,29 @@ function AppInner() {
     setScreen('home');
   }
 
+  if (connecting) return <BackupSetup onDone={async () => {
+    setConnecting(false);
+    if (!await backupConnected()) return;
+    setConnected(true);
+    try {
+      await restoreHistoryIfEmpty();
+      const fresh = await loadHistory();
+      setHistory(fresh);
+      const result = await syncToSheets(fresh);
+      if (result.status === 'ok') setLastSyncTime(new Date());
+    } catch (_) { Alert.alert('Backup pending', 'Your workouts are saved on this phone. Retry sync when online.'); }
+  }} />;
+
   if (screen === 'loading') {
     return <View style={styles.center}><Text style={styles.muted}>Loading…</Text></View>;
   }
 
   if (screen === 'home') {
-    const nextDay = dayOverride ?? pickTrainingDay(history, new Date());
+    const nextDay = dayOverride ?? pickTrainingDay(history, new Date(), profile);
     return (
       <HomeScreen
         history={history}
-        day={findDay(nextDay)}
+        profile={profile} connected={connected} day={findDay(nextDay, profile)}
         onSwitchDay={() => setDayOverride(nextDay === 'A' ? 'B' : 'A')}
         onStart={startSession}
         onSync={handleSyncToSheets}
@@ -1000,8 +1078,15 @@ function AppInner() {
   const ex = currentExercise(state);
   const block = currentBlock(state);
   const completedSets = state.sets.filter(s => !s.skipped).length;
-  const progress = Math.min(completedSets / TOTAL_SETS, 1);
+  const progress = Math.min(completedSets / totalProgramSets(state.day, profile), 1);
   const waiting = waitingExercises(state);
+  const scrollBottomPadding = loggingScrollBottomPadding(insets.bottom, Platform.OS === 'android');
+  const availableHeight = windowHeight - topInset - scrollBottomPadding;
+  const tight = availableHeight < 790 || fontScale > 1.1;
+  const ratingHistory = ex && recentRatingsForExercise(history, state, ex.id);
+  const hasRatings = !!(ratingHistory?.A.length || ratingHistory?.B.length);
+  const enteringWalk = ex?.walk_goal_min && keyboardOpen;
+  const compact = enteringWalk || waiting.length > 0 || (tight && (hasRatings || !!state.return_cursor));
   const swapPicker = (
     <SwapPicker
       state={state}
@@ -1012,10 +1097,9 @@ function AppInner() {
   if (!ex || !block) {
     return (
       <View style={[styles.safe, { paddingTop: topInset }]}>
-        <StatusBar barStyle="dark-content" backgroundColor={C.bg} translucent={false} />
-        <ScrollView contentContainerStyle={styles.workoutContainer}>
+        <ScrollView contentContainerStyle={[styles.workoutContainer, { paddingBottom: scrollBottomPadding }]}>
           <Text style={styles.summaryTitle}>Exercises waiting</Text>
-          <WaitingExerciseRows items={waiting} onResume={onResumeWaiting} />
+          <WaitingExerciseRows items={waiting} onResume={onResumeWaiting} compact={compact} />
           <TouchableOpacity style={styles.primaryBtn} onPress={confirmEndSession}>
             <Text style={styles.primaryBtnText}>Finish workout</Text>
           </TouchableOpacity>
@@ -1025,38 +1109,30 @@ function AppInner() {
     );
   }
   const bodyweight = ex.bodyweight === true;
-  const returnBlock = state.return_cursor && blocksForDay(state.day)[state.return_cursor.block_idx];
-  const ratingHistory = recentRatingsForExercise(history, state, ex.id);
-  const hasRatings = ratingHistory.A.length > 0 || ratingHistory.B.length > 0;
-  const compactArt = step === 'REST' || showGo;
-  const artSize = compactArt ? 104 : 130;
-  const artRadius = compactArt ? 18 : 22;
-  const showTimer = step === 'REST' && !showExplosion;
-  const showGoBox = showGo && step !== 'REST' && !showExplosion;
+  const returnState = state.return_cursor && returnFromWaitingExercise(state);
+  const destination = returnState && currentExercise(returnState);
   const deferrable = canDeferExercise(state);
 
   return (
     <View style={[styles.safe, { paddingTop: topInset }]}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} translucent={false} />
-
       <View style={styles.progressTrack}>
         <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
       </View>
 
       <ScrollView
         style={styles.workoutScroll}
-        contentContainerStyle={[styles.workoutScreen, { paddingBottom: insets.bottom + 27 }]}
+        contentContainerStyle={[styles.workoutScreen, { paddingBottom: scrollBottomPadding }]}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
-        <Animated.View style={[styles.topGroup, { opacity: fadeAnim }]}>
+        <View>
           {block.type === 'superset' && (
             <View style={styles.supersetRow}>
               {block.exercises.map(e => {
                 const parked = !state.return_cursor && waiting.some(item => item.exercise.id === e.id);
                 const nextSet = parked ? null : nextSetForExercise(state, e.id);
                 const active = e.id === ex.id;
-                const disabled = showExplosion || !!state.swap_slot || active || parked || nextSet === null;
+                const disabled = !!state.timed_until || showExplosion || !!state.swap_slot || active || parked || nextSet === null;
                 const dots = setDots(e, state.sets);
                 const doneCount = dots.filter(Boolean).length;
                 const progressLabel = `${doneCount} of ${e.sets} sets done`;
@@ -1093,24 +1169,19 @@ function AppInner() {
             </View>
           )}
 
-          <Text style={styles.exerciseName}>{ex.name}</Text>
-          {bodyweight && <Text style={styles.bodyweightNote}>Bodyweight exercise</Text>}
-          {EXERCISE_ICONS[ex.id] && (
-            <Image
-              source={EXERCISE_ICONS[ex.id]}
-              style={[
-                styles.exerciseIcon,
-                { width: artSize, height: artSize, borderRadius: artRadius },
-                compactArt && styles.exerciseIconRest,
-              ]}
-            />
-          )}
+          <Text style={[styles.exerciseName, compact && styles.exerciseNameCompact]}>{ex.name}</Text>
+          {ex.walk_goal_min && <Text style={styles.bodyweightNote}>Goal {ex.walk_goal_min} min · Use the treadmill timer</Text>}
+          {ex.unit && <Text style={styles.bodyweightNote}>
+            {ex.rep_range[0] === ex.rep_range[1] ? ex.rep_range[0] : ex.rep_range.join('–')} reps{ex.rep_unit ? ' per leg' : ''} · Set {state.set_num}/{ex.sets}
+          </Text>}
+          {ex.duration_sec && <Text style={styles.bodyweightNote}>{formatDuration(ex.duration_sec)} · Set {state.set_num}/{ex.sets}</Text>}
+          {bodyweight && !ex.duration_sec && <Text style={styles.bodyweightNote}>Bodyweight exercise</Text>}
 
-          {hasRatings && (
-            <View style={styles.ratingHistoryCard}>
-              <Text style={styles.ratingHistoryTitle}>How it felt recently</Text>
-              {['A', 'B'].map(day => (
-                <View key={day} style={styles.ratingHistoryRow}>
+          {hasRatings && !enteringWalk && (
+            <View style={[styles.ratingHistoryCard, compact && styles.historyCompact]}>
+              {!compact && <Text style={styles.ratingHistoryTitle}>How it felt recently</Text>}
+              {['A', 'B'].filter(day => !compact || ratingHistory[day].length).map(day => (
+                <View key={day} style={[styles.ratingHistoryRow, compact && styles.historyRowCompact]}>
                   <Text style={styles.ratingHistoryDay}>{day}</Text>
                   <View style={styles.ratingHistoryDots}>
                     {ratingHistory[day].length === 0
@@ -1120,7 +1191,8 @@ function AppInner() {
                           {item.changed && <View style={styles.ratingHistoryDivider} />}
                           <View
                             accessible
-                            accessibilityLabel={`${day}, ${index + 1} of ${ratingHistory[day].length}: ${item.feel}, ${item.reps} reps, ${item.weight} kilograms`}
+                            accessibilityLabel={ex.duration_sec || ex.walk_goal_min ? `${day}, ${item.feel}, ${item.reps} seconds` :
+                              `${day}, ${index + 1} of ${ratingHistory[day].length}: ${item.feel}, ${item.reps} reps, ${item.weight} kilograms`}
                             style={[styles.dot, { backgroundColor: RATING_DOT_COLORS[item.feel] }]}
                           />
                         </React.Fragment>
@@ -1141,55 +1213,92 @@ function AppInner() {
               ))}
             </View>
           )}
-        </Animated.View>
-
-        <View style={[styles.centerSlot, (showTimer || showGoBox) && styles.centerActive]}>
-          {showTimer && (
-            <ParticleTimer
-              height={128}
-              totalSecs={restTotal}
-              secsLeft={restSecsLeft}
-              onSkip={() => skipRest('skipped')}
-            />
-          )}
-          {showGoBox && (
-            <ParticleTimer height={128} mode="go" totalSecs={0} secsLeft={0} />
-          )}
         </View>
 
+        {(!enteringWalk || step === 'REST') && <ParticleTimer
+          exerciseId={ex.id}
+          compact={compact && tight}
+          working={!!state.timed_until}
+          active={appActive}
+          mode={phaseOf({ step, showExplosion })}
+          totalSecs={restTotal}
+          secsLeft={restSecsLeft}
+          deadline={restEndTimeRef.current}
+          onSkip={() => skipRest('skipped')}
+          onBurstDone={() => {
+            glog('rest-advance', 'explosion finished');
+            if (fireworksTokenRef.current !== celebrationRef.current) return;
+            followCenter('fireworks-done');
+            setStep('WEIGHT');
+          }}
+        />}
+
         <View style={styles.bottomBlock}>
-          {state.return_cursor && (
+          {!state.timed_until && state.return_cursor && (
             <TouchableOpacity
               accessibilityRole="button"
               style={[styles.secondaryBtn, styles.undoBtn, styles.backWaitingBtn]}
-              onPress={() => runWorkoutAction(() => selectExercise(returnFromWaitingExercise(state)))}
+              onPress={() => runWorkoutAction(() => selectExercise(returnState))}
             >
-              <Text style={styles.undoBtnText}>← Back to {returnBlock?.name ?? 'waiting exercises'}</Text>
+              <Text style={styles.undoBtnText}>{`← Back to ${destination?.name ?? 'waiting exercises'}`}</Text>
             </TouchableOpacity>
           )}
-          {!state.return_cursor && <WaitingExerciseRows items={waiting} onResume={onResumeWaiting} />}
+          {!state.timed_until && !state.return_cursor && (
+            <WaitingExerciseRows items={waiting} onResume={onResumeWaiting} compact={compact} />
+          )}
 
-          <View style={styles.secondaryRow}>
+          {state.timed_until ? (
+            <TouchableOpacity style={styles.secondaryBtn} onPress={() => runWorkoutAction(resetTimer)}>
+              <Text style={styles.undoBtnText}>Reset timer</Text>
+            </TouchableOpacity>
+          ) : <View style={[styles.secondaryRow, compact && styles.secondaryRowCompact]}>
             {deferrable && (
-              <WorkoutAction icon="later" label="Come back later" onPress={() => runWorkoutAction(handleComeBackLater)} />
+              <WorkoutAction icon="later" label="Come back later" compact={compact} onPress={() => runWorkoutAction(handleComeBackLater)} />
             )}
-            <WorkoutAction icon="skip" label="Skip exercise" onPress={() => runWorkoutAction(skipExercise)} />
+            <WorkoutAction icon="skip" label="Skip exercise" compact={compact} onPress={() => runWorkoutAction(skipExercise)} />
             {previousState
-              ? <WorkoutAction icon="undo" label="Undo set" onPress={() => runWorkoutAction(undoLastSet)} />
-              : <WorkoutAction icon="end" label="End session" onPress={confirmEndSession} />
+              ? <WorkoutAction icon="undo" label="Undo set" compact={compact} onPress={() => runWorkoutAction(undoLastSet)} />
+              : <WorkoutAction icon="end" label="End session" compact={compact} onPress={confirmEndSession} />
             }
-          </View>
+          </View>}
 
-          <View style={styles.inputCard}>
-            <View style={styles.inputRow}>
+          {ex.duration_sec && (!state.timed_until || step === 'REST') ? (
+            state.timed_until
+              ? <Text style={styles.feelLabel}>Timer running</Text>
+              : <TouchableOpacity style={styles.logSetBtn} onPress={() => runWorkoutAction(startTimer)}>
+                  <Text style={styles.logSetBtnText}>{'Start ' + formatDuration(ex.duration_sec)}</Text>
+                </TouchableOpacity>
+          ) : <View style={[styles.inputCard, compact && styles.inputCardCompact]}>
+            {ex.walk_goal_min ? <>
+              <View style={styles.inputRow}>
+                {['minutes', 'seconds', 'km'].map((key, i) => {
+                  const label = ['Minutes', 'Seconds', 'Km'][i];
+                  return <View key={key} style={styles.inputCol}>
+                    <Text style={styles.question}>{label}</Text>
+                    <TextInput accessibilityLabel={label} style={styles.walkInput}
+                      keyboardType={key === 'km' ? 'decimal-pad' : 'number-pad'}
+                      returnKeyType="done" maxLength={key === 'seconds' ? 2 : key === 'minutes' ? 4 : 8}
+                      placeholder={key === 'km' ? '0.00' : '00'} value={walk[key]}
+                      onChangeText={value => {
+                        setWalk(previous => ({ ...previous, [key]: value }));
+                        setWalkError(false);
+                      }} />
+                  </View>;
+                })}
+              </View>
+              {walkError && <Text style={styles.feelRequired} accessibilityLiveRegion="polite">
+                Enter time and distance. Seconds must be 0–59.
+              </Text>}
+            </> : !ex.duration_sec && <View style={styles.inputRow}>
               {!bodyweight && (
                 <View style={styles.inputCol}>
-                  <Text style={styles.question}>{ex.assist_mode ? 'Assist (kg)' : 'Weight'}</Text>
+                  <Text style={styles.question}>{ex.assist_mode ? 'Assist (kg)' : ex.unit === 'total' ? 'Total (kg)' : ex.unit === 'each' ? 'Kg each' : ex.unit ? 'Weight (kg)' : 'Weight'}</Text>
                   <PlusMinusInput
                     value={inputWeight}
                     onChange={setInputWeight}
                     step={ex.weight_increment || 1}
                     placeholder={String(ex.starting_weight ?? 0)}
+                    compact={compact}
                   />
                 </View>
               )}
@@ -1200,22 +1309,23 @@ function AppInner() {
                   onChange={setInputReps}
                   step={1}
                   placeholder="0"
+                  compact={compact}
                 />
               </View>
-            </View>
-            <Text style={styles.feelLabel}>How did it feel?</Text>
+            </View>}
+            <Text style={[styles.feelLabel, compact && styles.feelLabelCompact]}>{ex.walk_goal_min ? 'How did it feel? (optional)' : 'How did it feel?'}</Text>
             <View style={styles.feelRow}>
               {FEELS.map(f => (
                 <TouchableOpacity
                   key={f.id}
-                  style={[styles.feelBtn, feel === f.id && { borderColor: f.color, backgroundColor: f.tint }]}
+                  style={[styles.feelBtn, compact && styles.feelBtnCompact, feel === f.id && { borderColor: f.color, backgroundColor: f.tint }]}
                   onPress={() => { setFeel(f.id); setFeelRequired(false); }}
                   accessibilityRole="button"
                   accessibilityLabel={f.label}
                   accessibilityState={{ selected: feel === f.id }}
                 >
                   <View style={[styles.feelBtnDot, { backgroundColor: RATING_DOT_COLORS[f.id] }]} />
-                  <Text style={[styles.feelBtnText, feel === f.id && { color: f.color }]}>{f.label}</Text>
+                  <Text style={[styles.feelBtnText, compact && styles.feelBtnTextCompact, feel === f.id && { color: f.color }]}>{f.label}</Text>
                 </TouchableOpacity>
               ))}
             </View>
@@ -1224,20 +1334,12 @@ function AppInner() {
                 Rating required — choose Easy, OK, or Hard.
               </Text>
             )}
-            <TouchableOpacity style={styles.logSetBtn} onPress={() => runWorkoutAction(logSet)}>
-              <Text style={styles.logSetBtnText}>Log set ✓</Text>
+            <TouchableOpacity testID="log-result" style={[styles.logSetBtn, compact && styles.logSetBtnCompact]} onPress={() => runWorkoutAction(logSet)}>
+              <Text style={styles.logSetBtnText}>{ex.walk_goal_min ? 'Log walk ✓' : 'Log set ✓'}</Text>
             </TouchableOpacity>
-          </View>
+          </View>}
         </View>
       </ScrollView>
-      {showExplosion && (
-        <Explosion onDone={() => {
-          glog('rest-advance', 'explosion finished');
-          if (fireworksTokenRef.current !== celebrationRef.current) return;
-          followCenter('fireworks-done');
-          setStep('WEIGHT');
-        }} />
-      )}
       {swapPicker}
     </View>
   );
@@ -1246,7 +1348,8 @@ function AppInner() {
 export default function App() {
   return (
     <SafeAreaProvider>
-      <ErrorBoundary><AppInner /></ErrorBoundary>
+      <StatusBar barStyle="dark-content" backgroundColor={C.bg} translucent={false} />
+      <ErrorBoundary><ProfileGate>{profile => <AppInner profile={profile} />}</ProfileGate></ErrorBoundary>
     </SafeAreaProvider>
   );
 }
@@ -1258,10 +1361,10 @@ const ACTION_PATHS = {
   end: 'M5 5h14v14H5z',
 };
 
-function WorkoutAction({ icon, label, onPress }) {
+function WorkoutAction({ icon, label, onPress, compact = false }) {
   return (
     <TouchableOpacity accessibilityRole="button" accessibilityLabel={label}
-      style={styles.workoutAction} hitSlop={{ top: 6, bottom: 6 }} onPress={onPress}>
+      style={[styles.workoutAction, compact && styles.workoutActionCompact]} hitSlop={{ top: 6, bottom: 6 }} onPress={onPress}>
       <Svg width={15} height={15} viewBox="0 0 24 24" pointerEvents="none">
         <Path d={ACTION_PATHS[icon]} fill="none" stroke={C.action} strokeWidth={2}
           strokeLinecap="round" strokeLinejoin="round" />
@@ -1327,7 +1430,7 @@ function SwapPicker({ state, onPick, onCancel }) {
 }
 
 // ─── HomeScreen ───────────────────────────────────────────────────────────────
-function WaitingExerciseRows({ items, onResume }) {
+function WaitingExerciseRows({ items, onResume, compact = false }) {
   return items.map(({ exercise, remaining }) => {
     const setsLeft = `${remaining} ${remaining === 1 ? 'set' : 'sets'} left`;
     return (
@@ -1335,20 +1438,32 @@ function WaitingExerciseRows({ items, onResume }) {
         key={exercise.id}
         accessibilityRole="button"
         accessibilityLabel={`Resume ${exercise.name}, ${setsLeft}`}
-        style={styles.waitingRow}
+        style={[styles.waitingRow, compact && styles.waitingRowCompact]}
         onPress={() => onResume(exercise.id)}
       >
-        <View style={styles.waitingCopy}>
-          <Text style={styles.undoBtnText}>Waiting · {exercise.name}</Text>
-          <Text style={styles.waitingDetail}>{setsLeft}</Text>
-        </View>
-        <Text style={styles.undoBtnText} importantForAccessibility="no">→</Text>
+        {compact ? (
+          <>
+            <Text style={[styles.undoBtnText, styles.waitingName]} numberOfLines={1}>
+              Waiting · {exercise.name}
+            </Text>
+            <Text style={styles.waitingCount}>{setsLeft}</Text>
+            <Text style={styles.waitingArrow} importantForAccessibility="no">→</Text>
+          </>
+        ) : (
+          <>
+            <View style={styles.waitingCopy}>
+              <Text style={styles.undoBtnText}>Waiting · {exercise.name}</Text>
+              <Text style={styles.waitingDetail}>{setsLeft}</Text>
+            </View>
+            <Text style={styles.undoBtnText} importantForAccessibility="no">→</Text>
+          </>
+        )}
       </TouchableOpacity>
     );
   });
 }
 
-function HomeScreen({ history, day, onSwitchDay, onStart, onSync, syncing, lastSyncTime }) {
+function HomeScreen({ profile, connected, history, day, onSwitchDay, onStart, onSync, syncing, lastSyncTime }) {
   const topInset = useTopInset();
   const last = history.length > 0 ? history[history.length - 1] : null;
 
@@ -1391,11 +1506,10 @@ function HomeScreen({ history, day, onSwitchDay, onStart, onSync, syncing, lastS
 
   return (
     <View style={[styles.safe, { paddingTop: topInset }]}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} translucent={false} />
       <View style={styles.homeContainer}>
 
         <View style={styles.homeGreetingBlock}>
-          <Text style={styles.homeGreeting}>{greeting}</Text>
+          <Text style={styles.homeGreeting}>{greeting}{profile === 'partner' ? ', Partner' : ''}</Text>
           <Text style={styles.homeSubtitle}>{subtitle}</Text>
           <TouchableOpacity style={styles.dayPill} onPress={onSwitchDay} activeOpacity={0.6}>
             <Text style={styles.dayPillText}>Day {day.id} · {day.label}</Text>
@@ -1432,7 +1546,7 @@ function HomeScreen({ history, day, onSwitchDay, onStart, onSync, syncing, lastS
         <TouchableOpacity style={styles.syncBtnSmall} onPress={onSync} disabled={syncing}>
           {syncing
             ? <ActivityIndicator color={C.muted} size="small" />
-            : <Text style={styles.syncBtnSmallText}>Sync to Sheets</Text>}
+            : <Text style={styles.syncBtnSmallText}>{connected ? 'Sync to Sheets' : 'Connect Google Sheet'}</Text>}
         </TouchableOpacity>
         {lastSyncTime && (
           <Text style={styles.syncStatus}>
@@ -1450,7 +1564,6 @@ function SummaryScreen({ summary, onDone, onSync, syncing }) {
   const topInset = useTopInset();
   return (
     <View style={[styles.safe, { paddingTop: topInset }]}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} translucent={false} />
       <ScrollView contentContainerStyle={styles.summaryContainer}>
         <Text style={styles.summaryTitle}>Session Complete</Text>
         <Text style={styles.summaryDuration}>{summary.duration_min} min{summary.day ? ` · Day ${summary.day}` : ''}</Text>
@@ -1458,7 +1571,9 @@ function SummaryScreen({ summary, onDone, onSync, syncing }) {
         <View style={styles.summaryCard}>
           {summary.exercises.map((e, i) => (
             <Text key={i} style={styles.summaryRow}>
-              {e.skipped ? `• ${e.name}: skipped` : `• ${e.name}: ${e.weight}kg × ${e.repsStr}`}
+              {e.skipped ? `• ${e.name}: skipped` : e.times.length
+                ? `• ${e.name}: ${e.times.map(formatDuration).join(', ')}${e.distance_km ? ' · ' + e.distance_km + ' km' : ''}`
+                : `• ${e.name}: ${e.weight}kg${['each', 'total'].includes(e.unit) ? ' ' + e.unit : ''} × ${e.repsStr}`}
             </Text>
           ))}
         </View>
@@ -1530,10 +1645,14 @@ const styles = StyleSheet.create({
   workoutContainer: { padding: 16, paddingTop: 8, paddingBottom: 16 },
   workoutScroll: { flex: 1 },
   workoutScreen: { flexGrow: 1, paddingHorizontal: 16, paddingTop: 12 },
-  topGroup: {},
-  centerSlot: { flexGrow: 1, justifyContent: 'center', alignItems: 'stretch' },
-  centerActive: { paddingTop: 6 },
   bottomBlock: {},
+  exerciseNameCompact: { marginTop: 6, fontSize: 22, lineHeight: 26 },
+  historyCompact: { paddingVertical: 4, marginTop: 6 },
+  historyRowCompact: { minHeight: 24 },
+  walkInput: {
+    minHeight: 52, borderWidth: 1, borderColor: C.border, borderRadius: 10,
+    textAlign: 'center', color: C.primary, backgroundColor: C.bg, fontSize: 21, fontWeight: '700',
+  },
   supersetRow: { flexDirection: 'row', gap: 8, marginBottom: 0 },
   supersetPill: {
     flex: 1, borderRadius: 24, borderWidth: 1.5, borderColor: C.border,
@@ -1549,16 +1668,14 @@ const styles = StyleSheet.create({
   pillDot: { width: 9, height: 9, borderRadius: 5, borderWidth: 1.5, borderColor: '#B0B0B0' },
   pillDotActive: { borderColor: '#CFCFCF' },
   pillDotDone: { backgroundColor: '#34B552', borderColor: '#34B552' },
-  exerciseIcon: { alignSelf: 'center', marginTop: 16, marginBottom: 16 },
-  exerciseIconRest: { marginTop: 10, marginBottom: 12 },
   exerciseName: { fontSize: 24, fontWeight: '800', color: C.primary, marginTop: 14, marginBottom: 0, lineHeight: 28, textAlign: 'center' },
   bodyweightNote: { fontSize: 13, color: C.muted, textAlign: 'center', marginTop: 2, marginBottom: 0 },
   ratingHistoryCard: {
     backgroundColor: C.card, borderRadius: 12, padding: 12,
-    marginTop: 4, marginBottom: 0, borderWidth: 1, borderColor: C.border,
+    marginTop: 14, marginBottom: 0, borderWidth: 1, borderColor: C.border,
   },
   ratingHistoryTitle: { fontSize: 14, color: C.primary, fontWeight: '600', marginBottom: 6 },
-  ratingHistoryRow: { flexDirection: 'row', alignItems: 'center', minHeight: 34, gap: 10 },
+  ratingHistoryRow: { flexDirection: 'row', alignItems: 'center', minHeight: 30, gap: 10 },
   ratingHistoryDay: { width: 15, color: C.primary, fontSize: 14, fontWeight: '700' },
   ratingHistoryDots: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   ratingHistoryDivider: { width: 2, height: 20, borderRadius: 1, backgroundColor: C.muted },
@@ -1568,18 +1685,22 @@ const styles = StyleSheet.create({
   ratingHistoryArrowHeadBottom: { position: 'absolute', left: 4, top: 14, width: 8, height: 2, backgroundColor: C.accent, transform: [{ rotate: '45deg' }] },
   ratingHistoryEmpty: { fontSize: 11, color: C.muted },
   feelLabel: { fontSize: 14, fontWeight: '600', color: C.primary, marginTop: 4, marginBottom: 6 },
+  feelLabelCompact: { marginTop: 2, marginBottom: 5 },
   feelRow: { flexDirection: 'row', gap: 8 },
   feelBtn: {
     flex: 1, borderRadius: 10, borderWidth: 1.5, borderColor: C.border,
     paddingVertical: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
   },
+  feelBtnCompact: { paddingVertical: 7, height: 32 },
   feelBtnDot: { width: 14, height: 14, borderRadius: 7, marginRight: 6 },
   feelBtnText: { fontSize: 14, fontWeight: '600', color: C.muted },
+  feelBtnTextCompact: { lineHeight: 15, includeFontPadding: false },
   feelRequired: { marginTop: 8, fontSize: 13, fontWeight: '600', color: '#D0342C' },
   inputCard: {
     backgroundColor: C.card, borderRadius: 14, padding: 14,
     marginBottom: 0, borderWidth: 1, borderColor: C.border,
   },
+  inputCardCompact: { paddingVertical: 10, paddingHorizontal: 12 },
   question: { fontSize: 16, fontWeight: '600', color: C.primary, marginBottom: 2 },
   inputRow: { flexDirection: 'row', gap: 12 },
   inputCol: { flex: 1, minWidth: 0 },
@@ -1592,13 +1713,16 @@ const styles = StyleSheet.create({
     backgroundColor: C.primary, borderRadius: 14, minHeight: 58,
     alignItems: 'center', justifyContent: 'center', marginTop: 12,
   },
+  logSetBtnCompact: { minHeight: 50, marginTop: 8 },
   logSetBtnText: { color: '#FFF', fontSize: 17, fontWeight: '700' },
   secondaryRow: { flexDirection: 'row', gap: 6, paddingVertical: 6 },
+  secondaryRowCompact: { paddingVertical: 4 },
   workoutAction: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4,
     flexGrow: 1, flexShrink: 1, paddingHorizontal: 5, paddingVertical: 5, minHeight: 34,
     borderWidth: 1, borderRadius: 9, borderColor: C.accent, backgroundColor: C.card,
   },
+  workoutActionCompact: { minHeight: 30 },
   secondaryBtn: {
     flex: 1, paddingVertical: 11, paddingHorizontal: 2, alignItems: 'center', justifyContent: 'center',
     borderRadius: 10, borderWidth: 1, borderColor: C.border, backgroundColor: C.card,
@@ -1622,7 +1746,14 @@ const styles = StyleSheet.create({
     backgroundColor: C.accent + '18', borderWidth: 1, borderColor: C.accent,
     borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7, marginBottom: 8,
   },
+  waitingRowCompact: {
+    height: 38, minHeight: 38, paddingVertical: 7, paddingHorizontal: 14,
+    marginTop: 4, marginBottom: 6,
+  },
   waitingCopy: { flex: 1 },
+  waitingName: { flex: 1, minWidth: 0, lineHeight: 18 },
+  waitingCount: { color: '#666', fontSize: 12, lineHeight: 16, flexShrink: 0 },
+  waitingArrow: { color: C.accent, fontSize: 18, lineHeight: 22, fontWeight: '600', flexShrink: 0 },
   waitingDetail: { color: '#666', fontSize: 12, marginTop: 2 },
   summaryContainer: { padding: 24, paddingBottom: 48 },
   summaryTitle: { fontSize: 28, fontWeight: '700', color: C.primary, marginBottom: 4 },

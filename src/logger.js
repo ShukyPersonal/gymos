@@ -1,3 +1,4 @@
+import { localKey, primarySelected } from './profile';
 // Tagged session logger with persistence.
 //
 // On every log call we:
@@ -63,14 +64,14 @@ function currentLogSession() {
 async function flushCurrent() {
   if (!currentSessionId) return;
   try {
-    const raw = await AsyncStorage.getItem(STORAGE_KEY);
+    const raw = await AsyncStorage.getItem(localKey(STORAGE_KEY));
     let sessions = raw ? JSON.parse(raw) : [];
     const idx = sessions.findIndex(s => s.id === currentSessionId);
     const session = currentLogSession();
     if (idx >= 0) sessions[idx] = session;
     else sessions.push(session);
     while (sessions.length > MAX_SESSIONS) sessions.shift();
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
+    await AsyncStorage.setItem(localKey(STORAGE_KEY), JSON.stringify(sessions));
   } catch (_) {}
 }
 
@@ -89,7 +90,7 @@ export async function startLogSession() {
 export const LOGS_WEBHOOK = 'https://example.com/apps-script';
 
 async function syncSessionToSheets(session) {
-  if (!LOGS_WEBHOOK) return false;
+  if (!primarySelected() || !LOGS_WEBHOOK) return false;
   try {
     const res = await fetch(LOGS_WEBHOOK, {
       method: 'POST',
@@ -113,7 +114,7 @@ async function syncSessionToSheets(session) {
 // are dangling. Call on app launch (fire-and-forget).
 export async function syncDanglingSessions() {
   try {
-    const raw = await AsyncStorage.getItem(STORAGE_KEY);
+    const raw = await AsyncStorage.getItem(localKey(STORAGE_KEY));
     if (!raw) return { uploaded: 0 };
     const sessions = JSON.parse(raw);
     let uploaded = 0;
@@ -126,7 +127,7 @@ export async function syncDanglingSessions() {
       if (endedCleanly) {
         // Already uploaded by endLogSession — just mark so we skip it next time
         s.recoverySynced = true;
-        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
+        await AsyncStorage.setItem(localKey(STORAGE_KEY), JSON.stringify(sessions));
         continue;
       }
       const lastEntry = s.entries?.[s.entries.length - 1];
@@ -142,7 +143,7 @@ export async function syncDanglingSessions() {
         // Persist the mark IMMEDIATELY — an app reload mid-loop (e.g. an OTA
         // applying) must not forget which sessions were already uploaded, or
         // the next launch re-uploads them as duplicates.
-        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
+        await AsyncStorage.setItem(localKey(STORAGE_KEY), JSON.stringify(sessions));
       }
     }
     if (uploaded) log('logger', 'recovered dangling sessions to sheet', { uploaded });

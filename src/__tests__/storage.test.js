@@ -10,7 +10,8 @@ global.fetch = jest.fn();
 
 const storage = require('../storage');
 
-beforeEach(() => {
+beforeEach(async () => {
+  await require('../profile').chooseProfile(require('@react-native-async-storage/async-storage'), 'primary');
   for (const k of Object.keys(asyncStore)) delete asyncStore[k];
   global.fetch.mockReset();
   storage._resetForTests();

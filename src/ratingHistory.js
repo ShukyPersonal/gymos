@@ -16,7 +16,7 @@ export function recentRatingsForExercise(history, currentSession, exerciseId, li
     const restoredSetsSeen = new Set();
     for (const set of session.sets || []) {
       if (set.exercise_id !== exerciseId || set.skipped || !VALID_FEELS.has(set.feel)) continue;
-      if (set.reps == null) continue;
+      if (set.reps == null && !set.duration_sec) continue;
       if (!set.timestamp) {
         const key = `${set.set_num}|${set.weight}|${set.reps}|${set.feel}`;
         if (restoredSetsSeen.has(key)) continue;
@@ -25,7 +25,7 @@ export function recentRatingsForExercise(history, currentSession, exerciseId, li
       byDay[session.day].push({
         feel: set.feel,
         weight: Number(set.weight ?? 0),
-        reps: Number(set.reps),
+        reps: Number(set.reps ?? set.duration_sec),
       });
     }
   }

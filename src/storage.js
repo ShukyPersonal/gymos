@@ -1,3 +1,5 @@
+import { localKey, profileId } from './profile';
+import { partnerRequest, backupConnected } from './backup';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { buildSyncPayload } from './sheetSync';
 
@@ -31,13 +33,13 @@ export function _resetForTests() {
 }
 
 async function readSyncedDates() {
-  const raw = await AsyncStorage.getItem(SYNCED_KEY);
+  const raw = await AsyncStorage.getItem(localKey(SYNCED_KEY));
   return new Set(raw ? JSON.parse(raw) : []);
 }
 
 export async function loadHistory() {
   try {
-    const raw = await AsyncStorage.getItem(HISTORY_KEY);
+    const raw = await AsyncStorage.getItem(localKey(HISTORY_KEY));
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -45,12 +47,12 @@ export async function loadHistory() {
 }
 
 export async function saveHistory(history) {
-  await AsyncStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+  await AsyncStorage.setItem(localKey(HISTORY_KEY), JSON.stringify(history));
 }
 
 export async function loadState() {
   try {
-    const raw = await AsyncStorage.getItem(STATE_KEY);
+    const raw = await AsyncStorage.getItem(localKey(STATE_KEY));
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -58,17 +60,17 @@ export async function loadState() {
 }
 
 export async function saveState(state) {
-  await AsyncStorage.setItem(STATE_KEY, JSON.stringify(state));
+  await AsyncStorage.setItem(localKey(STATE_KEY), JSON.stringify(state));
 }
 
 export async function clearState() {
-  await AsyncStorage.removeItem(STATE_KEY);
+  await AsyncStorage.removeItem(localKey(STATE_KEY));
 }
 
 export async function finishSession(state) {
   const history = await loadHistory();
   const duration_min = Math.round((Date.now() - new Date(state.started_at).getTime()) / 60000);
-  const session = { date: state.started_at, day: state.day ?? null, duration_min, sets: state.sets };
+  const session = { profile: profileId(), date: state.started_at, day: state.day ?? null, duration_min, sets: state.sets };
   history.push(session);
   await saveHistory(history);
   await clearState();
@@ -83,6 +85,14 @@ export async function finishSession(state) {
 // intermittently 404s while waking. Retry rather than giving up — a failed
 // restore on a fresh install silently loses the whole training history.
 export async function fetchHistoryFromSheets(attempts = 3) {
+  if (profileId() === 'partner') {
+    try {
+      if (!await backupConnected()) return null;
+      const data = await partnerRequest('read');
+      if (!Array.isArray(data.sessions)) return null;
+      return data.sessions.map(s => ({ ...s, profile: 'partner' }));
+    } catch (_) { return null; }
+  }
   for (let i = 0; i < attempts; i++) {
     try {
       const response = await fetch(SHEETS_WEBHOOK, { method: 'GET' });
@@ -116,8 +126,9 @@ async function restoreHistoryBody() {
   if (remote == null) return { restored: 0, reason: 'fetch_failed', local: local.length };
   if (remote.length === 0) return { restored: 0, reason: 'no_remote', local: local.length };
 
-  const localDays = new Set(local.map(s => dayKey(s.date)));
-  const missing = remote.filter(s => !localDays.has(dayKey(s.date)));
+  const keyOf = profileId() === 'partner' ? s => s.date : s => dayKey(s.date);
+  const localDays = new Set(local.map(keyOf));
+  const missing = remote.filter(s => !localDays.has(keyOf(s)));
 
   if (missing.length === 0) {
     return { restored: 0, reason: 'in_sync', local: local.length, remote: remote.length };
@@ -131,14 +142,14 @@ async function restoreHistoryBody() {
   // while this restore was fetching is not dropped.
   const syncedSet = await readSyncedDates();
   for (const s of missing) syncedSet.add(s.date);
-  await AsyncStorage.setItem(SYNCED_KEY, JSON.stringify([...syncedSet]));
+  await AsyncStorage.setItem(localKey(SYNCED_KEY), JSON.stringify([...syncedSet]));
 
   return { restored: missing.length, reason: 'merged', local: merged.length };
 }
 
 export async function loadLastSyncTime() {
   try {
-    const raw = await AsyncStorage.getItem(LAST_SYNC_KEY);
+    const raw = await AsyncStorage.getItem(localKey(LAST_SYNC_KEY));
     return raw ? new Date(raw) : null;
   } catch {
     return null;
@@ -151,6 +162,8 @@ export async function syncToSheets(history) {
 }
 
 async function syncBody(history) {
+  if (history.some(s => (s?.profile ?? 'primary') !== profileId())) throw new Error('Wrong workout profile');
+  if (!await backupConnected()) return { status: 'disconnected' };
   const synced = await readSyncedDates();
   const newSessions = [];
   const seen = new Set();
@@ -165,22 +178,26 @@ async function syncBody(history) {
 
   try {
     const payload = buildSyncPayload(newSessions);
-    const response = await fetch(SHEETS_WEBHOOK, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    if (profileId() === 'partner') {
+      await partnerRequest('write', payload.sessions);
+    } else {
+      const response = await fetch(SHEETS_WEBHOOK, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
 
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-    // The deployed script returns HTTP 200 with status "error" when the write
-    // throws. Leave the workout unclaimed so the next sync can retry it.
-    let body = null;
-    if (typeof response.json === 'function') {
-      try { body = await response.json(); } catch (_) { body = null; }
-    }
-    if (body && body.status === 'error') {
-      throw new Error(body.message || 'Sheets script error');
+      // The deployed script returns HTTP 200 with status "error" when the write
+      // throws. Leave the workout unclaimed so the next sync can retry it.
+      let body = null;
+      if (typeof response.json === 'function') {
+        try { body = await response.json(); } catch (_) { body = null; }
+      }
+      if (body && body.status === 'error') {
+        throw new Error(body.message || 'Sheets script error');
+      }
     }
 
     // Union with whatever is stored now. The synced list used to be replaced
@@ -188,8 +205,8 @@ async function syncBody(history) {
     // restore had saved while Apps Script was slow.
     const current = await readSyncedDates();
     for (const session of newSessions) current.add(session.date);
-    await AsyncStorage.setItem(SYNCED_KEY, JSON.stringify([...current]));
-    await AsyncStorage.setItem(LAST_SYNC_KEY, new Date().toISOString());
+    await AsyncStorage.setItem(localKey(SYNCED_KEY), JSON.stringify([...current]));
+    await AsyncStorage.setItem(localKey(LAST_SYNC_KEY), new Date().toISOString());
     return { status: 'ok', count: newSessions.length };
   } catch (error) {
     for (const session of newSessions) claimedSessionIds.delete(session.date);

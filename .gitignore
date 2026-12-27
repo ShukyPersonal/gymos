@@ -46,4 +46,5 @@ boot-smoke-artifacts/
 *.aab
 modules/*/android/build/
 modules/*/android/.gradle/
+
 .env

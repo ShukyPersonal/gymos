@@ -1,6 +1,6 @@
 const { findExercise } = require('../progression');
 const { exerciseShortName, setDots } = require('../exerciseLabel');
-const { GO_LINES, nextCenterAfter } = require('../restPresentation');
+const { GO_TEXT, phaseOf, nextCenterAfter } = require('../restPresentation');
 
 test('pill text uses short_name and falls back to the exercise name', () => {
   expect(exerciseShortName(findExercise('hammer_curls'))).toBe('Hammer Curls');
@@ -24,42 +24,26 @@ test('set dots fill logged or skipped sets and leave the rest empty', () => {
   ])).toEqual([false, true, false, false]);
 });
 
-test('logging during rest ends that rest with no fireworks and no go box', () => {
-  const resting = nextCenterAfter('rest-start', 'idle');
-  expect(resting).toMatchObject({
-    phase: 'rest', showTimer: true, showFireworks: false, showGo: false, endRestEarly: false,
-  });
-
-  const early = nextCenterAfter('log-set', resting.phase);
-  expect(early.endRestEarly).toBe(true);
-  expect(early.showTimer).toBe(false);
-  expect(early.showFireworks).toBe(false);
-  expect(early.showGo).toBe(false);
-
-  const next = nextCenterAfter('rest-start', early.phase);
-  expect(next).toMatchObject({ phase: 'rest', showGo: false, showFireworks: false });
+test('a new set is ready without a previous timer', () => {
+  expect(phaseOf({ step: 'WEIGHT', showExplosion: false })).toBe('go');
+  expect(GO_TEXT).toBe('LET’S FUCKING GO');
 });
 
-test('the go box shows only after a natural rest and clears on the next log', () => {
-  const resting = nextCenterAfter('rest-start', 'idle');
+test.each(['rest-skip', 'log-set', 'leave-exercise'])('%s cancels rest without a burst', event => {
+  const resting = nextCenterAfter('rest-start', 'go');
+  expect(resting).toMatchObject({ showTimer: true, showGo: false, showFireworks: false });
+  const early = nextCenterAfter(event, resting.phase);
+  expect(early).toMatchObject({ phase: 'go', showGo: true, showFireworks: false, endRestEarly: true });
+  expect(nextCenterAfter('rest-natural-end', early.phase).showFireworks).toBe(false);
+  expect(nextCenterAfter('rest-start', early.phase).showTimer).toBe(true);
+  expect(nextCenterAfter(event, 'go').endRestEarly).toBe(false);
+});
 
-  const skipped = nextCenterAfter('rest-skip', resting.phase);
-  expect(skipped.phase).toBe('idle');
-  expect(skipped.showGo).toBe(false);
-  expect(skipped.showFireworks).toBe(false);
-  expect(skipped.endRestEarly).toBe(true);
-  expect(nextCenterAfter('fireworks-done', skipped.phase).showGo).toBe(false);
-
-  const fireworks = nextCenterAfter('rest-natural-end', resting.phase);
-  expect(fireworks).toMatchObject({ phase: 'fireworks', showFireworks: true, showGo: false });
-  const go = nextCenterAfter('fireworks-done', fireworks.phase);
-  expect(go).toMatchObject({ phase: 'go', showGo: true, showFireworks: false, showTimer: false });
-  expect(GO_LINES.join(' ')).toBe('LET\u2019S FUCKING GO');
-
-  const logged = nextCenterAfter('log-set', go.phase);
-  expect(logged.showGo).toBe(false);
-  expect(logged.endRestEarly).toBe(false);
-
-  expect(nextCenterAfter('leave-exercise', 'go').showGo).toBe(false);
-  expect(nextCenterAfter('rest-natural-end', 'idle').showFireworks).toBe(false);
+test('a natural end displays GO with a burst and stays ready afterwards', () => {
+  const fireworks = nextCenterAfter('rest-natural-end', 'rest');
+  expect(fireworks).toMatchObject({ phase: 'fireworks', showFireworks: true, showGo: true });
+  expect(nextCenterAfter('fireworks-done', fireworks.phase)).toMatchObject({
+    phase: 'go', showGo: true, showFireworks: false, showTimer: false,
+  });
+  expect(nextCenterAfter('fireworks-done', 'rest').showTimer).toBe(true);
 });
